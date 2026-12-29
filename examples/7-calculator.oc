@@ -1,0 +1,66 @@
+// A calculator
+
+// A small recursive-descent parser: the same idea this language is parsed with.
+fn tokenize(text) {
+  let tokens = []
+  let number = ""
+  for char in text + " " {
+    if (char >= "0" and char <= "9") or char == "." {
+      number += char
+      continue
+    }
+    if number != "" {
+      push(tokens, num(number))
+      number = ""
+    }
+    if char != " " { push(tokens, char) }
+  }
+  return tokens
+}
+
+fn calculate(text) {
+  let tokens = tokenize(text)
+  let position = 0
+
+  let peek = fn() => get(tokens, position)
+  let take = fn() {
+    position += 1
+    return tokens[position - 1]
+  }
+
+  // Filled in below, because factor and expression need each other.
+  let expression = nil
+
+  fn factor() {
+    let token = take()
+    if token == "(" {
+      let value = expression()
+      assert(take() == ")", "expected )")
+      return value
+    }
+    if token == "-" { return -factor() }
+    return token
+  }
+
+  fn term() {
+    let value = factor()
+    while peek() == "*" or peek() == "/" {
+      if take() == "*" { value *= factor() } else { value /= factor() }
+    }
+    return value
+  }
+
+  expression = fn() {
+    let value = term()
+    while peek() == "+" or peek() == "-" {
+      if take() == "+" { value += term() } else { value -= term() }
+    }
+    return value
+  }
+
+  return expression()
+}
+
+for text in ["1 + 2 * 3", "(1 + 2) * 3", "-(4 - 10) / 1.5", "2 * (3 + 4) * 5"] {
+  print("${text} = ${calculate(text)}")
+}

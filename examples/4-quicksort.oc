@@ -1,0 +1,32 @@
+// Quicksort
+
+fn swap(list, i, j) {
+  let old = list[i]
+  list[i] = list[j]
+  list[j] = old
+}
+
+// Moves smaller items before the pivot and returns where the pivot ends up.
+fn partition(list, low, high) {
+  let pivot = list[high]
+  let edge = low
+  for i in low..high {
+    if list[i] < pivot {
+      swap(list, i, edge)
+      edge += 1
+    }
+  }
+  swap(list, edge, high)
+  return edge
+}
+
+fn quicksort(list, low, high) {
+  if low >= high { return nil }
+  let middle = partition(list, low, high)
+  quicksort(list, low, middle - 1)
+  quicksort(list, middle + 1, high)
+}
+
+let numbers = [5, 2, 9, 1, 7, 3]
+quicksort(numbers, 0, len(numbers) - 1)
+print(numbers)

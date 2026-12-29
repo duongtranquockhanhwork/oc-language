@@ -1,0 +1,14 @@
+// Closures and callbacks
+fn adder(n) {
+  let total = 0
+  return fn(x) {
+    total += x + n
+    return total
+  }
+}
+let result = 0
+for round in 0..200 {
+  let add = adder(round)
+  for x in range(1000) { result = add(x) }
+}
+print(result)

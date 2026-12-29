@@ -1,0 +1,47 @@
+{
+  "name": "oc-lang",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ốc: a small programming language with a bytecode VM and a playground that steps forwards and backwards.",
+  "author": "Dương Trần Quốc Khánh",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "bin": {
+    "oc": "dist/cli/main.js"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run build:cli && npm run build:web",
+    "build:cli": "tsc -p tsconfig.build.json",
+    "build:web": "vite build",
+    "preview": "vite preview",
+    "oc": "tsx src/cli/main.ts",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check .",
+    "format": "biome check --write .",
+    "bench": "npm run build:cli && node bench/run.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/lint": "^6.9.8",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.5",
+    "@fontsource-variable/jetbrains-mono": "^6.0.1",
+    "@fontsource/be-vietnam-pro": "^6.0.1",
+    "@lezer/highlight": "^1.2.5"
+  }
+}

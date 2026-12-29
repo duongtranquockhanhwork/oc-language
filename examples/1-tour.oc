@@ -1,0 +1,28 @@
+// A quick tour
+
+let name = "Ốc"
+print("Hello from ${name}, a language ${len(name)} letters long.")
+
+// Arrays and maps
+let prices = {bun: 45000, tea: 10000, cake: 25000}
+let basket = ["bun", "tea", "tea"]
+
+let total = 0
+for item in basket {
+  total += prices[item]
+}
+print("Total: ${total}")
+
+// Functions are values
+let cheap = filter(keys(prices), fn(item) => prices[item] < 30000)
+print("Under 30000: ${join(cheap, ", ")}")
+
+fn grade(score) {
+  if score >= 8 { return "good" }
+  else if score >= 5 { return "fair" }
+  return "try again"
+}
+
+for i, score in [9, 6.5, 3] {
+  print(i + 1, score, grade(score))
+}

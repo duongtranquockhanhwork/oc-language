@@ -1,0 +1,497 @@
+/* Perilla leaves and tomato broth: the colours of a bowl of snail noodles. */
+:root {
+  color-scheme: light dark;
+  --ground: light-dark(#ffffff, #1b1220);
+  --raised: light-dark(#f6f1f6, #251a2b);
+  --ink: light-dark(#23182a, #f1e9f2);
+  --quiet: light-dark(#6d5c74, #b3a1ba);
+  --line: light-dark(#ddd0df, #423049);
+  --perilla: #4b2350;
+  --perilla-text: light-dark(#7a2f82, #dd9be5);
+  --tomato: light-dark(#c9361e, #ff8a70);
+  --now: light-dark(#ffe1d6, #5a2a24);
+  --now-strong: light-dark(#ffb39c, #a3452f);
+  --herb: light-dark(#23703a, #8fd6a0);
+  --mono: "JetBrains Mono Variable", ui-monospace, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--ink);
+  font:
+    16px / 1.5 "Be Vietnam Pro",
+    system-ui,
+    sans-serif;
+}
+
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  padding: 10px 20px;
+  background: var(--perilla);
+  color: #fff;
+}
+
+h1 {
+  margin: 0;
+  font-size: 34px;
+  line-height: 1.25;
+}
+
+header p {
+  flex: 1 1 260px;
+  margin: 0;
+}
+
+h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+button,
+select {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--ground);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--raised);
+}
+
+button:disabled {
+  color: var(--quiet);
+  opacity: 0.6;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 3px solid var(--tomato);
+  outline-offset: 1px;
+}
+
+.primary {
+  min-width: 92px;
+  border-color: transparent;
+  background: #c9361e;
+  color: #fff;
+  font-weight: 600;
+}
+
+.primary:hover:not(:disabled) {
+  background: #a92a15;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr) minmax(0, 0.9fr);
+  grid-template-rows: auto minmax(0, 1fr) minmax(0, 1fr);
+  height: max(620px, calc(100dvh - 71px));
+}
+
+.controls {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.group {
+  display: flex;
+  margin-left: 6px;
+}
+
+.group button {
+  border-radius: 0;
+}
+
+.group button + button {
+  border-left: 0;
+}
+
+.group button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.group button:last-child {
+  border-radius: 0 6px 6px 0;
+}
+
+.timeline {
+  flex: 1 1 300px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: 6px;
+}
+
+.timeline input {
+  flex: 1;
+  height: 40px;
+  accent-color: #c9361e;
+}
+
+.timeline output {
+  min-width: 11em;
+  color: var(--quiet);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.program {
+  grid-row: 2 / -1;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 38%);
+  border-right: 1px solid var(--line);
+}
+
+.output {
+  overflow: auto;
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.output pre,
+.output p {
+  margin: 0;
+}
+
+.output p {
+  color: var(--quiet);
+  font-size: 14px;
+}
+
+.output pre {
+  font: 14px / 1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#problem:not(:empty) {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--now);
+  font-size: 15px;
+}
+
+#problem p {
+  color: inherit;
+  font-size: 15px;
+}
+
+#problem strong {
+  color: var(--tomato);
+}
+
+.bytecode {
+  grid-row: 2 / -1;
+  border-right: 1px solid var(--line);
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.panel + .panel + .panel {
+  border-top: 1px solid var(--line);
+}
+
+.panel h2 {
+  padding: 10px 14px 6px;
+}
+
+#function-name {
+  color: var(--perilla-text);
+  font: 14px var(--mono);
+}
+
+.scroll {
+  position: relative;
+  flex: 1;
+  overflow: auto;
+  padding-bottom: 12px;
+  font: 13.5px / 1.6 var(--mono);
+}
+
+.instruction {
+  display: grid;
+  grid-template-columns: 4ch 14ch 5ch 1fr;
+  gap: 1ch;
+  padding: 0 14px;
+  white-space: nowrap;
+}
+
+.instruction span:first-child,
+.instruction span:nth-child(3) {
+  color: var(--quiet);
+  text-align: right;
+}
+
+.instruction.statement:not(:first-child) {
+  margin-top: 5px;
+}
+
+.instruction.now {
+  background: var(--now-strong);
+  font-weight: 600;
+}
+
+.instruction.now span {
+  color: inherit;
+}
+
+.empty,
+.section {
+  margin: 0;
+  padding: 2px 14px;
+  color: var(--quiet);
+  font:
+    14px / 1.6 "Be Vietnam Pro",
+    system-ui,
+    sans-serif;
+}
+
+.section {
+  margin-top: 6px;
+}
+
+.section code {
+  color: var(--perilla-text);
+  font-family: var(--mono);
+}
+
+.entry {
+  display: grid;
+  grid-template-columns: minmax(7ch, 32%) 1fr;
+  gap: 1ch;
+  margin: 2px 14px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+.entry span:first-child {
+  color: var(--quiet);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entry span:last-child {
+  overflow-wrap: anywhere;
+}
+
+.entry.changed {
+  background: var(--now);
+}
+
+aside {
+  padding: 32px 20px 48px;
+  border-top: 1px solid var(--line);
+}
+
+aside > h2 {
+  margin-bottom: 16px;
+  font-size: 26px;
+  line-height: 1.2;
+}
+
+.snippets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 24px 32px;
+}
+
+.snippets h3 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.snippets pre {
+  margin: 0;
+  overflow-x: auto;
+  font: 13.5px / 1.6 var(--mono);
+}
+
+.functions {
+  max-width: 75ch;
+  margin: 28px 0 0;
+}
+
+.functions code {
+  font: 14px var(--mono);
+}
+
+/* Editor */
+
+#editor {
+  overflow: hidden;
+}
+
+.cm-editor {
+  height: 100%;
+}
+
+.cm-editor.cm-focused {
+  outline: none;
+}
+
+.cm-editor .cm-scroller {
+  font: 14.5px / 1.6 var(--mono);
+}
+
+.cm-editor .cm-content,
+.scroll,
+.snippets pre {
+  font-variant-ligatures: none;
+}
+
+.cm-editor .cm-gutters {
+  border: 0;
+  background: transparent;
+  color: var(--quiet);
+}
+
+.cm-editor .cm-cursor {
+  border-left-color: var(--ink);
+}
+
+.cm-breakpoints {
+  cursor: pointer;
+}
+
+.cm-breakpoints .cm-gutterElement {
+  width: 22px;
+  text-align: center;
+}
+
+.cm-breakpoints .cm-gutterElement:hover::after {
+  content: "●";
+  color: var(--line);
+}
+
+.cm-breakpoints .cm-gutterElement:has(.breakpoint)::after {
+  content: none;
+}
+
+.breakpoint {
+  color: var(--tomato);
+}
+
+.cm-editor .now-line {
+  background: var(--now);
+}
+
+.now-span {
+  border-radius: 3px;
+  background: var(--now-strong);
+}
+
+.tok-keyword {
+  color: var(--perilla-text);
+  font-weight: 600;
+}
+
+.tok-string {
+  color: var(--herb);
+}
+
+.tok-number {
+  color: var(--tomato);
+}
+
+.tok-comment {
+  color: var(--quiet);
+}
+
+/* Lines up the marked span with the numbers on both kinds of background. */
+.now-span .tok-number,
+.now-span .tok-string,
+.now-span .tok-keyword {
+  color: var(--ink);
+}
+
+@media (max-width: 1100px) {
+  main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto 560px 300px;
+    height: auto;
+  }
+
+  .program {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .bytecode {
+    grid-row: 2;
+    border-right: 0;
+  }
+
+  .panel:not(.bytecode) {
+    border-top: 1px solid var(--line);
+  }
+}
+
+@media (max-width: 640px) {
+  header,
+  .controls,
+  .output,
+  aside {
+    padding-inline: 16px;
+  }
+
+  main {
+    display: block;
+  }
+
+  .group,
+  .timeline {
+    margin-left: 0;
+  }
+
+  .controls {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+  }
+
+  .program {
+    display: block;
+    border-right: 0;
+  }
+
+  #editor {
+    height: 380px;
+  }
+
+  .output {
+    max-height: 300px;
+  }
+
+  .panel {
+    height: 300px;
+    border-top: 1px solid var(--line);
+  }
+}

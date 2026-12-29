@@ -1,0 +1,23 @@
+// Recursion
+
+fn factorial(n) {
+  if n <= 1 { return 1 }
+  let smaller = factorial(n - 1)
+  return n * smaller
+}
+
+print("5! = ${factorial(5)}")
+
+// Moves a tower of disks, never putting
+// a larger one onto a smaller one.
+let moves = 0
+fn hanoi(disks, from, to, spare) {
+  if disks == 0 { return nil }
+  hanoi(disks - 1, from, spare, to)
+  moves += 1
+  print("move disk ${disks} from ${from} to ${to}")
+  hanoi(disks - 1, spare, to, from)
+}
+
+hanoi(3, "A", "C", "B")
+print("${moves} moves")

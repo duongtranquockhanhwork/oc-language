@@ -1,0 +1,34 @@
+// Eight queens
+
+// queens[row] is the column of the queen in that row.
+fn safe(queens, column) {
+  let row = len(queens)
+  for r, c in queens {
+    if c == column or abs(c - column) == row - r { return false }
+  }
+  return true
+}
+
+fn place(size, queens, found) {
+  if len(queens) == size {
+    push(found, slice(queens, 0))
+    return nil
+  }
+  for column in 0..size {
+    if safe(queens, column) {
+      push(queens, column)
+      place(size, queens, found)
+      pop(queens)
+    }
+  }
+}
+
+let found = []
+place(8, [], found)
+print("${len(found)} solutions. The first one:")
+for column in found[0] {
+  print(join(map(range(8), fn(c) {
+    if c == column { return "Q" }
+    return "."
+  }), " "))
+}

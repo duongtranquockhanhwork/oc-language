@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ốc playground</title>
+    <meta
+      name="description"
+      content="Write a program in Ốc and watch the virtual machine run it, one step at a time, forwards or backwards."
+    />
+    <!-- No icon file; this keeps browsers from asking for one. -->
+    <link rel="icon" href="data:," />
+    <script type="module" src="./src/main.ts"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Ốc</h1>
+      <p>A small language you can watch running, forwards and backwards.</p>
+      <label for="example">Example</label>
+      <select id="example"></select>
+      <button type="button" id="share">Copy link</button>
+    </header>
+
+    <main>
+      <div class="controls" role="toolbar" aria-label="Running the program">
+        <button type="button" id="run" class="primary" title="Ctrl+Enter">Run</button>
+        <button type="button" id="play">Play slowly</button>
+        <button type="button" id="restart">Restart</button>
+        <span class="group">
+          <button type="button" id="back" title="F9">Back</button>
+          <button type="button" id="step" title="F10">Step</button>
+          <button type="button" id="over" title="Do not stop inside functions it calls">Over</button>
+          <button type="button" id="out" title="Run until this function returns">Out</button>
+        </span>
+        <span class="group">
+          <button type="button" id="back-one" aria-label="One instruction back">− 1</button>
+          <button type="button" id="step-one" aria-label="One instruction forward">+ 1</button>
+        </span>
+        <div class="timeline">
+          <input type="range" id="timeline" min="0" value="0" aria-label="Moment in the run" />
+          <output id="moment" for="timeline"></output>
+        </div>
+      </div>
+
+      <section class="program" aria-label="Program">
+        <div id="editor"></div>
+        <div class="output">
+          <h2>Output</h2>
+          <p id="status" role="status"></p>
+          <pre id="output"></pre>
+          <div id="problem" role="alert"></div>
+        </div>
+      </section>
+
+      <section class="panel bytecode" aria-label="Bytecode">
+        <h2>Bytecode <span id="function-name"></span></h2>
+        <div class="scroll" id="bytecode" tabindex="0"></div>
+      </section>
+
+      <section class="panel" aria-label="Stack">
+        <h2>Stack</h2>
+        <div class="scroll" id="stack" tabindex="0"></div>
+      </section>
+
+      <section class="panel" aria-label="Variables">
+        <h2>Variables</h2>
+        <div class="scroll" id="variables" tabindex="0"></div>
+      </section>
+    </main>
+
+    <aside id="reference" aria-label="The language on one page"></aside>
+  </body>
+</html>

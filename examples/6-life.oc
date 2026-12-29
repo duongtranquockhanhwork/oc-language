@@ -1,0 +1,51 @@
+// Game of life
+
+let rows = 8
+let columns = 16
+
+fn wrap(row, column) => (row % rows) * columns + column % columns
+
+fn neighbours(cells, row, column) {
+  let count = 0
+  for dr in -1..2 {
+    for dc in -1..2 {
+      if dr == 0 and dc == 0 { continue }
+      if has(cells, wrap(row + dr, column + dc)) { count += 1 }
+    }
+  }
+  return count
+}
+
+fn next(cells) {
+  let result = {}
+  for row in 0..rows {
+    for column in 0..columns {
+      let place = wrap(row, column)
+      let count = neighbours(cells, row, column)
+      if count == 3 or (count == 2 and has(cells, place)) { result[place] = true }
+    }
+  }
+  return result
+}
+
+fn show(cells) {
+  for row in 0..rows {
+    let line = ""
+    for column in 0..columns {
+      if has(cells, wrap(row, column)) { line += "#" } else { line += "." }
+    }
+    print(line)
+  }
+}
+
+// A glider: after four generations it has moved one cell down and right.
+let cells = {}
+for spot in [[0, 1], [1, 2], [2, 0], [2, 1], [2, 2]] {
+  cells[wrap(spot[0], spot[1])] = true
+}
+
+for generation in 0..3 {
+  print("generation ${generation * 4}")
+  show(cells)
+  for i in 0..4 { cells = next(cells) }
+}

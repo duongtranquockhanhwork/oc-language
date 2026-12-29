@@ -1,0 +1,35 @@
+// Closures
+
+// Each counter keeps its own n, even after counter() has returned.
+fn counter(step) {
+  let n = 0
+  return {
+    next: fn() {
+      n += step
+      return n
+    },
+    reset: fn() { n = 0 },
+  }
+}
+
+let ones = counter(1)
+let tens = counter(10)
+ones.next()
+ones.next()
+tens.next()
+print(ones.next(), tens.next())
+ones.reset()
+print(ones.next(), tens.next())
+
+// Every round of a loop has its own i.
+let actions = []
+for i in 0..3 {
+  push(actions, fn() => i * i)
+}
+print(map(actions, fn(action) => action()))
+
+fn compose(f, g) {
+  return fn(x) => g(f(x))
+}
+let add_then_double = compose(fn(x) => x + 1, fn(x) => x * 2)
+print(add_then_double(20))

@@ -1,0 +1,13 @@
+// Counting words
+
+let text = "con ốc bò ra bờ ao con cò bò ra bờ ruộng con ốc gặp con cò"
+
+let counts = {}
+for word in split(text, " ") {
+  counts[word] = get(counts, word, 0) + 1
+}
+
+let words = sort_by(keys(counts), fn(word) => -counts[word])
+for word in slice(words, 0, 5) {
+  print("${word}: ${counts[word]}")
+}

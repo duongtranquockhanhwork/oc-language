@@ -1,0 +1,17 @@
+// Loops and arrays
+fn sieve(limit) {
+  let composite = []
+  for i in 0..limit { push(composite, false) }
+  let count = 0
+  for i in 2..limit {
+    if composite[i] { continue }
+    count += 1
+    let j = i * i
+    while j < limit {
+      composite[j] = true
+      j += i
+    }
+  }
+  return count
+}
+print(sieve(500000))
