@@ -235,3 +235,32 @@ test('an error leaves the program where it happened', () => {
   expect(line(d)).toBe(2);
   expect(d.locals()).toEqual([{ name: 'i', value: 3 }]);
 });
+
+test('the call depth is known for every part of a run', () => {
+  const d = new Debugger('fn f(n) { if n > 0 { f(n - 1) } }\nf(3)');
+  while (d.runSlice(1000));
+  const { samples, interval } = d.depthProfile;
+  expect(interval).toBe(1);
+  // The last instruction ends the program, so there is no moment after it.
+  expect(samples).toHaveLength(d.steps);
+  expect(samples.filter((depth, i) => depth !== samples[i - 1])).toEqual([
+    1, 2, 3, 4, 5, 4, 3, 2, 1,
+  ]);
+  const { steps } = d;
+  d.seek(5);
+  while (d.runSlice(1000));
+  expect(d.depthProfile.samples).toHaveLength(steps);
+
+  const long = new Debugger('while true { }');
+  while (long.steps < 1_000_000) long.runSlice(100_000);
+  expect(long.depthProfile.samples.length).toBeLessThan(1024);
+  expect(long.depthProfile.next).toBeGreaterThan(1_000_000 - 100_000);
+});
+
+test('a program that hoards data is noticed before it freezes the page', () => {
+  const d = new Debugger('let list = nil\nwhile true { list = [list] }');
+  while (!d.memoryFull) d.runSlice(100_000);
+  expect(d.steps).toBeLessThan(10_000_000);
+  d.seek(1000);
+  expect(d.memoryFull).toBe(false);
+});

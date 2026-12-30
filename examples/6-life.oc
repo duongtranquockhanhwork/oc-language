@@ -32,7 +32,7 @@ fn show(cells) {
   for row in 0..rows {
     let line = ""
     for column in 0..columns {
-      if has(cells, wrap(row, column)) { line += "#" } else { line += "." }
+      line += if has(cells, wrap(row, column)) { "#" } else { "." }
     }
     print(line)
   }

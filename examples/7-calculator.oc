@@ -25,7 +25,7 @@ fn calculate(text) {
   let peek = fn() => get(tokens, position)
   let take = fn() {
     position += 1
-    return tokens[position - 1]
+    return get(tokens, position - 1)
   }
 
   // Filled in below, because factor and expression need each other.
@@ -61,6 +61,10 @@ fn calculate(text) {
   return expression()
 }
 
-for text in ["1 + 2 * 3", "(1 + 2) * 3", "-(4 - 10) / 1.5", "2 * (3 + 4) * 5"] {
-  print("${text} = ${calculate(text)}")
+for text in ["1 + 2 * 3", "(1 + 2) * 3", "-(4 - 10) / 1.5", "2 * (3 + 4", "1 / 0"] {
+  try {
+    print("${text} = ${calculate(text)}")
+  } catch error {
+    print("${text}: ${error.message}")
+  }
 }

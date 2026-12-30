@@ -1,0 +1,4 @@
+A number from 1 to 100: Too big.
+A number from 1 to 100: That is not a number.
+A number from 1 to 100: Too small.
+A number from 1 to 100: Right! That took 3 tries.

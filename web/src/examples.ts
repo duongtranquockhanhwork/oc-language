@@ -1,4 +1,5 @@
 export interface Example {
+  id: string;
   title: string;
   text: string;
 }
@@ -12,10 +13,15 @@ const files = import.meta.glob<string>('../../examples/*.oc', {
 /** The first line of every example is a comment with its title. */
 export const EXAMPLES: Example[] = Object.keys(files)
   .sort()
-  .map((path) => ({ title: files[path]!.split('\n')[0]!.replace('// ', ''), text: files[path]! }));
+  .map((path) => {
+    const text = files[path]!.replaceAll('\r\n', '\n');
+    const id = path.replace(/.*\//, '').replace('.oc', '');
+    return { id, title: text.split('\n')[0]!.replace('// ', ''), text };
+  });
 
 EXAMPLES.push(
   {
+    id: 'error',
     title: 'An error',
     text: `// An error
 
@@ -28,6 +34,7 @@ print(average([]))
 `,
   },
   {
+    id: 'endless',
     title: 'An endless loop',
     text: `// An endless loop
 

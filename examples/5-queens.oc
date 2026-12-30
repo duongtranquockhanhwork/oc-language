@@ -27,8 +27,5 @@ let found = []
 place(8, [], found)
 print("${len(found)} solutions. The first one:")
 for column in found[0] {
-  print(join(map(range(8), fn(c) {
-    if c == column { return "Q" }
-    return "."
-  }), " "))
+  print(join(map(range(8), fn(c) => if c == column { "Q" } else { "." }), " "))
 }

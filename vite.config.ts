@@ -3,5 +3,5 @@ export default defineConfig({
   root: 'web',
   base: './',
   build: { outDir: '../dist-web', emptyOutDir: true },
-  test: { root: '.' },
+  test: { root: '.', include: ['test/**/*.test.ts'] },
 });

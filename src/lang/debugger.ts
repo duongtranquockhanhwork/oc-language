@@ -1,5 +1,12 @@
-import type { FunctionProto } from './bytecode.ts';
-import { type Checkpoint, Checkpoints, copyState } from './checkpoints.ts';
+import type { CompiledProgram, FunctionProto } from './bytecode.ts';
+import {
+  type Checkpoint,
+  Checkpoints,
+  copyState,
+  MAX_STATE_SIZE,
+  StateTooBig,
+} from './checkpoints.ts';
+import { DepthProfile } from './depth-profile.ts';
 import { localName } from './disassembler.ts';
 import { LoopCursor } from './operators.ts';
 import { Source, type Span } from './source.ts';
@@ -49,6 +56,11 @@ interface SavedMoment extends Checkpoint {
  */
 export class Debugger {
   readonly source: Source;
+  readonly program: CompiledProgram;
+  /** How deep the calls went over the whole run so far. */
+  readonly depthProfile = new DepthProfile();
+  /** Set when the program holds more data than can be saved for going back. */
+  memoryFull = false;
   private readonly vm: VM;
   private readonly checkpoints: Checkpoints<SavedMoment>;
   private breakpoints: ReadonlySet<number> = new Set();
@@ -85,8 +97,8 @@ export class Debugger {
         return this.clockLog[this.clockReads++]!;
       },
     });
-    const { main } = this.vm.load(text);
-    this.statementLines = this.findStatementLines(main).sort((a, b) => a - b);
+    this.program = this.vm.load(text);
+    this.statementLines = this.findStatementLines(this.program.main).sort((a, b) => a - b);
   }
 
   private write(text: string): void {
@@ -149,12 +161,22 @@ export class Debugger {
   /** Every step of the program goes through here, so that states get saved on the way. */
   private run(limit: number): void {
     if (this.finished) return;
-    if (this.steps >= this.checkpoints.next) {
-      const { outputLength, clockReads, linesRead } = this;
-      const copy = copyState(this.vm.state);
+    if (this.steps >= this.checkpoints.next) this.save();
+    if (this.steps >= this.depthProfile.next) this.depthProfile.add(this.vm.depth);
+    const next = Math.min(this.checkpoints.next, this.depthProfile.next);
+    this.vm.run(Math.min(limit, next - this.steps));
+  }
+
+  private save(): void {
+    const { outputLength, clockReads, linesRead } = this;
+    try {
+      const copy = copyState(this.vm.state, MAX_STATE_SIZE);
       this.checkpoints.add({ ...copy, outputLength, clockReads, linesRead });
+    } catch (error) {
+      if (!(error instanceof StateTooBig)) throw error;
+      this.checkpoints.skip();
+      this.memoryFull = true;
     }
-    this.vm.run(Math.min(limit, this.checkpoints.next - this.steps));
   }
 
   /** Runs one time slice. Returns false when it is time to look: the end, a breakpoint, a question. */
@@ -208,6 +230,7 @@ export class Debugger {
     const saved = this.checkpoints.before(target);
     if (saved && (target < this.steps || saved.state.steps > this.steps)) {
       this.vm.state = copyState(saved.state).state;
+      this.memoryFull = false;
       this.outputLength = saved.outputLength;
       this.clockReads = saved.clockReads;
       this.linesRead = saved.linesRead;

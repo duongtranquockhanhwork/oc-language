@@ -3,335 +3,287 @@ import '@fontsource/be-vietnam-pro/600.css';
 import '@fontsource/be-vietnam-pro/700.css';
 import '@fontsource-variable/jetbrains-mono';
 import './style.css';
-import { compile, compilePrelude, GlobalTable } from '../../src/lang/compiler.ts';
-import { Debugger } from '../../src/lang/debugger.ts';
+import { findDoc } from '../../src/lang/docs.ts';
+import { formatEdits } from '../../src/lang/format.ts';
 import { CompileError, type Diagnostic, Source } from '../../src/lang/source.ts';
+import { CodeView } from './code-view.ts';
+import { byId, element, setIcon, storage, Tabs } from './dom.ts';
 import { Editor } from './editor.ts';
-import { EXAMPLES } from './examples.ts';
-import { byId, element, Panels, renderProblems } from './panels.ts';
-import { renderReference } from './reference.ts';
+import { describeDoc, renderGuide } from './guide.ts';
+import { MemoryView, shortText } from './memory.ts';
+import { OutputView } from './output.ts';
+import { Programs } from './programs.ts';
+import { Runner } from './runner.ts';
 import { decodeProgram, encodeProgram } from './share.ts';
+import { Timeline } from './timeline.ts';
 
-/** Longest time the program may keep the page busy before the browser gets a turn. */
-const SLICE_MS = 12;
-const SLICE_INSTRUCTIONS = 20_000;
-/** After this many instructions, Run stops and asks. */
-const PATIENCE = 100_000_000;
-const PLAY_INTERVAL_MS = 450;
-const DRAFT_KEY = 'oc-draft';
+/** How long typing has to pause before the program is compiled again. */
+const COMPILE_DELAY_MS = 250;
 const DAMAGED_LINK = 'The program in this link is damaged, so it was not opened.';
 
 const button = (id: string) => byId<HTMLButtonElement>(id);
-const timeline = byId<HTMLInputElement>('timeline');
-const exampleSelect = byId<HTMLSelectElement>('example');
-const panels = new Panels();
+const picker = byId<HTMLSelectElement>('program');
 
-/** Null until the program is started, and again after every edit. */
-let debug: Debugger | null = null;
-/** The furthest point reached so far, which is where the timeline ends. */
-let reached = 0;
-let activity: 'idle' | 'running' | 'playing' = 'idle';
-let playTimer = 0;
-/** Set while the page itself replaces the text, which is not an edit by the user. */
-let loadingText = false;
-
+const programs = new Programs();
+const runner = new Runner(() => render());
 const editor = new Editor(byId('editor'), {
-  text: '',
-  check: findProblems,
   onEdit: () => {
-    discardRun();
-    if (loadingText) return;
-    exampleSelect.value = '';
     leaveSharedLink();
-    save(editor.text);
+    programs.save(editor.text);
+    renderPicker();
+    runner.close();
+    clearTimeout(compileTimer);
+    compileTimer = window.setTimeout(compileNow, COMPILE_DELAY_MS);
   },
-  onBreakpoints: () => {
-    if (debug) syncBreakpoints(debug);
-  },
+  onBreakpoints: () => runner.setBreakpoints(editor.breakpointLines),
+  onLine: (line) => codeView.showLine(line),
+  explain: explainName,
+  format: formatProgram,
 });
+const codeView = new CodeView((span) => editor.point(span));
+const memoryView = new MemoryView();
+const outputView = new OutputView({
+  onLine: (line) => runner.type(line),
+  goTo: (offset) => editor.goTo(offset),
+});
+const timeline = new Timeline((step) => runner.move((debug) => debug.seek(step)));
+const panelTabs = new Tabs(
+  byId('panel-tabs'),
+  { output: 'Output', code: 'Bytecode', stack: 'Stack', variables: 'Variables' },
+  (id) => {
+    document.querySelector('main')!.dataset.tab = id;
+  },
+);
 
-function findProblems(text: string): Diagnostic[] {
-  const globals = new GlobalTable();
-  compilePrelude(globals);
-  try {
-    compile(text, { globals });
-    return [];
-  } catch (error) {
-    if (error instanceof CompileError) return error.diagnostics;
-    throw error;
-  }
+/** Set while the text has changed and is not compiled yet. */
+let compileTimer = 0;
+let syntaxProblems: Diagnostic[] = [];
+
+function compileNow(): void {
+  clearTimeout(compileTimer);
+  compileTimer = 0;
+  syntaxProblems = runner.open(editor.text);
+  editor.showProblems(syntaxProblems);
+  codeView.open(runner.debug);
+  codeView.showLine(editor.line);
+  byId('problems').replaceChildren();
+  render();
 }
 
-/** The current run, or a new one. Null when the program does not compile. */
-function ensureRun(): Debugger | null {
-  if (debug) return debug;
-  try {
-    debug = new Debugger(editor.text);
-  } catch (error) {
-    if (!(error instanceof CompileError)) throw error;
-    renderProblems(error.diagnostics, new Source(editor.text));
-    setStatus('The program was not started.');
-    return null;
-  }
-  reached = 0;
-  syncBreakpoints(debug);
-  return debug;
-}
-
-function syncBreakpoints(target: Debugger): void {
-  target.setBreakpoints(editor.breakpointLines);
-}
-
-function discardRun(): void {
-  stopActivity();
-  debug = null;
-  reached = 0;
-  byId('output').textContent = '';
-  byId('problem').replaceChildren();
-  panels.clear('Run or step through the program to fill this in.');
-  setStatus('');
-  renderControls();
+/** Does something with the program as it is now in the editor, or shows why it does not compile. */
+function withProgram(action: () => void): void {
+  if (compileTimer) compileNow();
+  if (runner.debug) return action();
+  runner.note = 'The program was not started.';
+  render();
+  outputView.renderProblems(syntaxProblems, new Source(editor.text));
+  panelTabs.select('output');
 }
 
 // Drawing
 
+let shownError: Diagnostic | null = null;
+
 function render(): void {
-  if (!debug) return;
-  reached = Math.max(reached, debug.steps);
-  editor.show(debug.span);
-  panels.render(debug);
-  const output = byId('output');
-  output.textContent = debug.output;
-  renderProblems(debug.machine.error ? [debug.machine.error] : [], debug.source);
-  const box = output.parentElement!;
-  box.scrollTop = box.scrollHeight;
-  if (debug.finished && !debug.output && !debug.machine.error)
-    setStatus('Finished, with no output.');
+  const { debug, activity, started } = runner;
+  document.body.dataset.activity = activity;
+  byId('status').textContent = activity === 'running' ? 'Running…' : runner.note;
+  timeline.render(runner);
+  outputView.render(debug);
   renderControls();
+  if (activity === 'running') return;
+
+  const isPlaced = debug !== null && started;
+  editor.showCurrent(isPlaced ? debug.span : null);
+  const error = debug?.machine.error ?? null;
+  if (error !== shownError) {
+    editor.showProblems(error ? [error] : syntaxProblems);
+    if (debug) outputView.renderProblems(error ? [error] : [], debug.source);
+    shownError = error;
+  }
+  if (error || debug?.waitingFor != null || (debug?.finished && debug.output)) {
+    if (started) panelTabs.select('output');
+  }
+  if (debug && started) {
+    codeView.render();
+    memoryView.render(debug);
+  } else memoryView.clear('Run or step through the program to fill this in.');
 }
 
 function renderControls(): void {
+  const { debug, activity } = runner;
   const steps = debug?.steps ?? 0;
-  const running = activity === 'running';
-  const finished = debug?.finished ?? false;
-  button('run').textContent = running ? 'Stop' : steps > 0 && !finished ? 'Continue' : 'Run';
-  button('play').textContent = activity === 'playing' ? 'Pause' : 'Play slowly';
-  button('play').disabled = running;
-  for (const id of ['step', 'over', 'step-one']) button(id).disabled = running || finished;
-  button('out').disabled = running || finished || (debug?.machine.depth ?? 0) < 2;
-  for (const id of ['back', 'back-one', 'restart']) button(id).disabled = running || steps === 0;
-  timeline.disabled = running || reached === 0;
-  timeline.max = String(Math.max(reached, 1));
-  timeline.value = String(steps);
-  byId('moment').textContent = debug
-    ? `${steps.toLocaleString('en')} of ${reached.toLocaleString('en')} steps`
-    : 'not started';
-}
+  const isRunning = activity === 'running';
+  const isPlaying = activity === 'playing';
+  const isOver = debug?.finished ?? false;
+  const isWaiting = debug?.waitingFor != null;
+  const isUnderWay = steps > 0 && !isOver;
 
-function setStatus(text: string): void {
-  byId('status').textContent = text;
-}
-
-// Running
-
-function run(): void {
-  if (activity === 'running') {
-    stopActivity();
-    render();
-    return;
+  setIcon(button('run'), isRunning ? 'stop' : 'run');
+  const label = isRunning ? 'Stop' : isUnderWay ? 'Continue' : isOver ? 'Run again' : 'Run';
+  button('run').querySelector('span')!.textContent = label;
+  button('run').disabled = isWaiting;
+  setIcon(button('play'), isPlaying ? 'pause' : 'play');
+  button('play').querySelector('span')!.textContent = isPlaying ? 'Pause' : 'Play';
+  button('play').disabled = isRunning || isWaiting;
+  for (const id of ['step', 'over', 'step-one']) {
+    button(id).disabled = isRunning || isOver || isWaiting;
   }
-  stopActivity();
-  if (debug?.finished) debug.seek(0);
-  const current = ensureRun();
-  if (!current) return;
-  activity = 'running';
-  setStatus('');
-  editor.show(null);
-  const patience = current.steps + PATIENCE;
-
-  const slice = () => {
-    if (activity !== 'running' || debug !== current) return;
-    const deadline = performance.now() + SLICE_MS;
-    let goesOn = true;
-    while (goesOn && performance.now() < deadline) {
-      goesOn = current.runSlice(SLICE_INSTRUCTIONS);
-      if (current.outputFull) {
-        setStatus('Paused: the program has printed more than this page can show.');
-        goesOn = false;
-      } else if (current.steps > patience) {
-        setStatus(
-          'Paused after 100 million steps. If this is not an endless loop, press Continue.',
-        );
-        goesOn = false;
-      }
-    }
-    reached = Math.max(reached, current.steps);
-    if (goesOn) {
-      renderControls();
-      requestAnimationFrame(slice);
-      return;
-    }
-    activity = 'idle';
-    render();
-  };
-  slice();
+  button('out').disabled = isRunning || isOver || isWaiting || (debug?.machine.depth ?? 0) < 2;
+  for (const id of ['back', 'back-one', 'restart']) button(id).disabled = isRunning || steps === 0;
 }
 
-function play(): void {
-  if (activity === 'playing') {
-    stopActivity();
-    renderControls();
-    return;
+function renderPicker(): void {
+  picker.replaceChildren(
+    ...programs.list.map(({ id, title }) => {
+      const option = element('option', '', title);
+      option.value = id;
+      return option;
+    }),
+  );
+  picker.value = programs.current;
+  button('reset').hidden = !programs.canReset;
+}
+
+/** The box that appears when the mouse rests on a name. */
+function explainName(name: string): HTMLElement | null {
+  const { debug } = runner;
+  if (debug && runner.started && runner.activity !== 'running') {
+    const variables = [...debug.locals().reverse(), ...debug.captured(), ...debug.globals()];
+    const found = variables.find((variable) => variable.name === name);
+    if (found) {
+      return element('div', 'value', element('code', '', `${name} = ${shortText(found.value)}`));
+    }
   }
-  if (debug?.finished) debug.seek(0);
-  if (!ensureRun()) return;
-  activity = 'playing';
-  const tick = () => {
-    if (activity !== 'playing' || !debug) return;
-    debug.step('into');
-    if (debug.finished) activity = 'idle';
-    else playTimer = window.setTimeout(tick, PLAY_INTERVAL_MS);
-    render();
-  };
-  tick();
+  const doc = findDoc(name);
+  return doc ? describeDoc(doc) : null;
 }
 
-function stopActivity(): void {
-  activity = 'idle';
-  clearTimeout(playTimer);
+// Programs
+
+/** Puts the current program in the editor. */
+function openProgram(): void {
+  renderPicker();
+  editor.load(programs.text);
+  runner.setBreakpoints([]);
+  compileNow();
 }
 
-/** Moves through the program once, then draws. */
-function move(action: (current: Debugger) => void): void {
-  if (activity === 'running') return;
-  stopActivity();
-  const current = ensureRun();
-  if (!current) return;
-  setStatus('');
-  action(current);
-  render();
-}
-
-// Loading and saving programs
-
-function load(text: string): void {
-  loadingText = true;
-  editor.text = text;
-  loadingText = false;
+function formatProgram(): void {
+  try {
+    editor.apply(formatEdits(editor.text));
+  } catch (error) {
+    if (!(error instanceof CompileError)) throw error;
+    withProgram(() => {});
+  }
 }
 
 /** Without this, reloading the page would bring the linked program back over the newer one. */
 function leaveSharedLink(): void {
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
-}
-
-function save(text: string): void {
-  try {
-    localStorage.setItem(DRAFT_KEY, text);
-  } catch {
-    // Storage can be full or switched off. The program still works, it is just not kept.
-  }
-}
-
-function savedDraft(): string | null {
-  try {
-    return localStorage.getItem(DRAFT_KEY);
-  } catch {
-    return null;
+  if (location.hash.startsWith('#code=')) {
+    history.replaceState(null, '', location.pathname + location.search);
   }
 }
 
 async function share(): Promise<void> {
   const url = new URL(location.href);
   url.hash = `code=${await encodeProgram(editor.text)}`;
-  history.replaceState(null, '', url);
-  const label = button('share');
+  const label = button('share').querySelector('span')!;
   try {
     await navigator.clipboard.writeText(url.href);
-    label.textContent = 'Copied';
+    label.textContent = 'Link copied';
   } catch {
-    label.textContent = 'Copy it from the address bar';
+    history.replaceState(null, '', url);
+    label.textContent = 'Link is in the address bar';
   }
+  button('share').classList.add('said');
   setTimeout(() => {
-    label.textContent = 'Copy link';
+    label.textContent = 'Share';
+    button('share').classList.remove('said');
   }, 2500);
 }
 
-async function openFromAddress(): Promise<boolean> {
+/** Opens the program in the address, if there is one. */
+async function openFromAddress(): Promise<void> {
   const code = /^#code=(.+)$/.exec(location.hash)?.[1];
-  if (!code) return false;
+  if (!code) return;
   const text = await decodeProgram(code);
   if (text === null) {
-    setStatus(DAMAGED_LINK);
-    return false;
+    runner.note = DAMAGED_LINK;
+    return render();
   }
-  load(text);
-  exampleSelect.value = '';
-  return true;
+  programs.openShared(text);
+  openProgram();
 }
 
-async function start(): Promise<void> {
-  const own = element('option', '', 'Your program') as HTMLOptionElement;
-  own.value = '';
-  exampleSelect.append(own);
-  EXAMPLES.forEach(({ title }, i) => {
-    const option = element('option', '', title) as HTMLOptionElement;
-    option.value = String(i);
-    exampleSelect.append(option);
-  });
-  renderReference();
-  discardRun();
-  if (await openFromAddress()) return;
-  const damaged = location.hash.startsWith('#code=');
-  const draft = savedDraft();
-  if (draft) {
-    load(draft);
-    exampleSelect.value = '';
-  } else openFirstExample();
-  if (damaged) setStatus(DAMAGED_LINK);
-}
-
-function openFirstExample(): void {
-  // Open in the middle of a recursive function, where there is something to see.
-  const recursion = EXAMPLES.findIndex(({ title }) => title === 'Recursion');
-  exampleSelect.value = String(recursion);
-  load(EXAMPLES[recursion]!.text);
-  move((current) => {
-    while (current.runSlice(SLICE_INSTRUCTIONS));
-    reached = current.steps;
-    current.seek(0);
-    while (!current.finished && current.machine.depth < 5) current.step('into');
+/** On a first visit there is something to see: a run that has stopped in the middle of recursion. */
+function showSample(): void {
+  runner.move((debug) => {
+    while (debug.runSlice(10_000));
+    runner.reached = debug.steps;
+    debug.seek(0);
+    const isGoodMoment = () => debug.output.split('\n').length > 4 && debug.machine.depth > 3;
+    while (!debug.finished && !isGoodMoment()) debug.step('into');
   });
 }
 
-exampleSelect.addEventListener('change', () => {
-  const example = EXAMPLES[Number(exampleSelect.value)];
-  const text = exampleSelect.value === '' ? savedDraft() : example?.text;
-  if (text == null) return;
+function toggleTheme(): void {
+  const { dataset } = document.documentElement;
+  const isDark = dataset.theme
+    ? dataset.theme === 'dark'
+    : matchMedia('(prefers-color-scheme: dark)').matches;
+  dataset.theme = isDark ? 'light' : 'dark';
+  storage.set('oc-theme', dataset.theme);
+}
+
+picker.addEventListener('change', () => {
   leaveSharedLink();
-  load(text);
+  programs.open(picker.value);
+  openProgram();
 });
-button('run').addEventListener('click', run);
-button('play').addEventListener('click', play);
+button('reset').addEventListener('click', () => {
+  programs.reset();
+  openProgram();
+});
 button('share').addEventListener('click', share);
-button('restart').addEventListener('click', () => move((d) => d.seek(0)));
-button('back').addEventListener('click', () => move((d) => d.backStatement()));
-button('step').addEventListener('click', () => move((d) => d.step('into')));
-button('over').addEventListener('click', () => move((d) => d.step('over')));
-button('out').addEventListener('click', () => move((d) => d.step('out')));
-button('back-one').addEventListener('click', () => move((d) => d.back()));
-button('step-one').addEventListener('click', () => move((d) => d.stepInstruction()));
-timeline.addEventListener('input', () => {
-  const target = Number(timeline.value);
-  move((d) => d.seek(target));
+button('theme').addEventListener('click', toggleTheme);
+button('tidy').addEventListener('click', formatProgram);
+
+const actions: Record<string, () => void> = {
+  run: () => (runner.activity === 'running' ? runner.stop() : withProgram(() => runner.run())),
+  play: () => (runner.activity === 'playing' ? runner.stop() : withProgram(() => runner.play())),
+  restart: () => runner.move((debug) => debug.seek(0)),
+  back: () => runner.move((debug) => debug.backStatement()),
+  step: () => withProgram(() => runner.step('into')),
+  over: () => withProgram(() => runner.step('over')),
+  out: () => withProgram(() => runner.step('out')),
+  'back-one': () => runner.move((debug) => debug.back()),
+  'step-one': () => withProgram(() => runner.move((debug) => debug.stepInstruction())),
+};
+for (const [id, action] of Object.entries(actions)) button(id).addEventListener('click', action);
+
+const speed = byId<HTMLSelectElement>('speed');
+speed.addEventListener('change', () => {
+  runner.playDelay = Number(speed.value);
 });
-window.addEventListener('hashchange', openFromAddress);
+
+const shortcuts: Record<string, string> = {
+  'Ctrl+Enter': 'run',
+  F9: 'back',
+  F10: 'step',
+  F11: 'over',
+  'Shift+F11': 'out',
+};
 window.addEventListener('keydown', (event) => {
-  const id =
-    event.ctrlKey && event.key === 'Enter' ? 'run' : { F9: 'back', F10: 'step' }[event.key];
+  const modifiers = `${event.ctrlKey || event.metaKey ? 'Ctrl+' : ''}${event.shiftKey ? 'Shift+' : ''}`;
+  const id = shortcuts[modifiers + event.key];
   if (!id) return;
   event.preventDefault();
-  button(id).click();
+  if (!button(id).disabled) button(id).click();
 });
+window.addEventListener('hashchange', openFromAddress);
 
-start();
+renderGuide();
+openProgram();
+if (programs.isFirstVisit) showSample();
+openFromAddress();

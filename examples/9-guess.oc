@@ -1,0 +1,22 @@
+// Guess the number
+
+let secret = random(100) + 1
+let tries = 0
+
+while true {
+  let line = input("A number from 1 to 100: ")
+  // There is no more input.
+  if line == nil { break }
+
+  let guess = num(line)
+  if guess == nil {
+    print("That is not a number.")
+    continue
+  }
+  tries += 1
+  if guess == secret {
+    print("Right! That took ${tries} tries.")
+    break
+  }
+  print(if guess < secret { "Too small." } else { "Too big." })
+}
