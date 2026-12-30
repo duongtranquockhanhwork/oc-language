@@ -60,17 +60,35 @@ const FOREIGN_WORDS: Record<string, string> = {
 
 export interface ParseResult {
   program: Program;
+  layout: Layout;
   diagnostics: Diagnostic[];
+}
+
+/** What the syntax tree leaves out and the formatter needs. */
+export interface Layout {
+  tokens: Token[];
+  comments: Span[];
+  /** Tokens that start a statement. */
+  statements: Set<Token>;
+  /** `(` and `[` that belong to what is in front of them: `f(x)`, `list[0]`. */
+  attached: Set<Token>;
+  /** The `-` of `-x`. */
+  negations: Set<Token>;
+  /** Both braces of `{a: 1}`. All other braces are around code. */
+  maps: Set<Token>;
+  /** From the `{` of a body, an `else` or a `catch` to the `if`, `fn`, `try`... it belongs to. */
+  owners: Map<Token, Token>;
 }
 
 /** Unwinds to the nearest statement after a syntax error, so that parsing can go on. */
 class ParseAbort extends Error {}
 
 export function parse(text: string): ParseResult {
-  const { tokens, diagnostics, brokenFrom } = lex(text);
+  const { tokens, comments, diagnostics, brokenFrom } = lex(text);
   const parser = new Parser(text, tokens, diagnostics, brokenFrom);
   const program = parser.program();
-  return { program, diagnostics: firstPerLine(text, diagnostics) };
+  const layout = { tokens, comments, ...parser.roles };
+  return { program, layout, diagnostics: firstPerLine(text, diagnostics) };
 }
 
 /** A second error on the same line is nearly always a consequence of the first. */
@@ -87,6 +105,13 @@ function firstPerLine(text: string, diagnostics: Diagnostic[]): Diagnostic[] {
 }
 
 class Parser {
+  readonly roles: Omit<Layout, 'tokens' | 'comments'> = {
+    statements: new Set(),
+    attached: new Set(),
+    negations: new Set(),
+    maps: new Set(),
+    owners: new Map(),
+  };
   private readonly text: string;
   private readonly tokens: Token[];
   private readonly diagnostics: Diagnostic[];
@@ -116,6 +141,7 @@ class Parser {
       while (this.accept(';'));
       if (this.at(until) || this.at('end')) return list;
       const before = this.index;
+      this.roles.statements.add(this.peek());
       try {
         list.push(this.statement());
         this.endOfStatement();
@@ -200,7 +226,7 @@ class Parser {
       case 'while': {
         this.index++;
         const condition = this.condition();
-        const body = this.block();
+        const body = this.block(token);
         return { kind: 'while', condition, body, span: this.from(token) };
       }
       case 'for':
@@ -245,12 +271,13 @@ class Parser {
   private ifStatement(): Stmt {
     const start = this.advance();
     const condition = this.condition();
-    const then = this.block();
+    const then = this.block(start);
     let otherwise: Stmt | null = null;
-    if (this.accept('else')) {
+    if (this.at('else')) {
+      this.roles.owners.set(this.advance(), start);
       if (this.at('if')) otherwise = this.ifStatement();
       else {
-        const block = this.block();
+        const block = this.block(start);
         otherwise = { kind: 'block', block, span: block.span };
       }
     }
@@ -259,13 +286,14 @@ class Parser {
 
   private tryStatement(): Stmt {
     const start = this.advance();
-    const body = this.block();
-    this.expect('catch', 'write: try { ... } catch error { ... }');
+    const body = this.block(start);
+    const middle = this.expect('catch', 'write: try { ... } catch error { ... }');
+    this.roles.owners.set(middle, start);
     if (this.at('(')) {
       this.fail("expected '{' but found '('", undefined, 'write: catch error { ... }');
     }
     const binding = this.at('name') ? this.binding('a variable name') : null;
-    const handler = this.block();
+    const handler = this.block(start);
     return { kind: 'try', body, binding, handler, span: this.from(start) };
   }
 
@@ -281,7 +309,7 @@ class Parser {
       iterable = { kind: 'range', from, to, span: join(from.span, to.span) };
     }
     const header = this.from(start);
-    const body = this.block();
+    const body = this.block(start);
     return { kind: 'for', bindings, iterable, body, header, span: this.from(start) };
   }
 
@@ -296,8 +324,10 @@ class Parser {
     return condition;
   }
 
-  private block(): Block {
+  /** `owner` is the token that the statement or function around the block starts with. */
+  private block(owner?: Token): Block {
     const start = this.expect('{', 'the body goes in braces: { ... }');
+    if (owner) this.roles.owners.set(start, owner);
     // A function body inside parentheses goes back to one statement per line.
     const grouping = this.grouping;
     this.grouping = 0;
@@ -333,7 +363,7 @@ class Parser {
   }
 
   private functionRest(name: string | null, start: Token): FunctionNode {
-    this.expect('(');
+    this.roles.attached.add(this.expect('('));
     const params = this.list(')', () => this.binding('a parameter name'));
     const arrow = this.peek();
     if (this.accept('=>')) {
@@ -344,7 +374,7 @@ class Parser {
     if (arrow.type !== '{') {
       this.fail(`expected '{' or '=>' but found ${describe(arrow)}`);
     }
-    return { name, params, body: this.block(), span: this.from(start) };
+    return { name, params, body: this.block(start), span: this.from(start) };
   }
 
   // Expressions
@@ -386,6 +416,7 @@ class Parser {
     }
     if (token.type === '-') {
       this.index++;
+      this.roles.negations.add(token);
       const operand = this.unary();
       return { kind: 'unary', op: '-', operand, span: this.from(token) };
     }
@@ -403,10 +434,12 @@ class Parser {
         expr = { kind: 'index', target: expr, index: key, span: this.from(first) };
       } else if (token.type === '(' && !this.startsNewStatement(token)) {
         this.index++;
+        this.roles.attached.add(token);
         const args = this.list(')', () => this.expression());
         expr = { kind: 'call', callee: expr, args, span: this.from(first) };
       } else if (token.type === '[' && !this.startsNewStatement(token)) {
         this.index++;
+        this.roles.attached.add(token);
         this.grouping++;
         const index = this.expression();
         this.expect(']', this.at(':') ? 'to take a part, use slice(list, from, to)' : undefined);
@@ -460,6 +493,7 @@ class Parser {
       }
       case '{': {
         const entries = this.list('}', () => this.mapEntry());
+        this.roles.maps.add(token).add(this.tokens[this.index - 1]!);
         return { kind: 'map', entries, span: this.from(token) };
       }
     }
@@ -472,14 +506,15 @@ class Parser {
   /** `if test { a } else { b }` where a value is expected. Each branch is a single expression. */
   private choice(start: Token): Expr {
     const condition = this.condition();
-    const then = this.branch();
-    this.expect('else', "an 'if' that gives a value needs an 'else' too");
-    const otherwise = this.at('if') ? this.choice(this.advance()) : this.branch();
+    const then = this.branch(start);
+    const middle = this.expect('else', "an 'if' that gives a value needs an 'else' too");
+    this.roles.owners.set(middle, start);
+    const otherwise = this.at('if') ? this.choice(this.advance()) : this.branch(start);
     return { kind: 'choice', condition, then, otherwise, span: this.from(start) };
   }
 
-  private branch(): Expr {
-    this.expect('{', 'each value goes in braces: { ... }');
+  private branch(owner: Token): Expr {
+    this.roles.owners.set(this.expect('{', 'each value goes in braces: { ... }'), owner);
     this.grouping++;
     const value = this.expression();
     this.expect('}', "an 'if' that gives a value has one value in each branch");

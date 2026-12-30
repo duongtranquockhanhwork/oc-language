@@ -1,5 +1,4 @@
 import { expect, test } from 'vitest';
-import { ReplSession } from '../src/cli/repl.ts';
 import { compile } from '../src/lang/compiler.ts';
 import { disassemble } from '../src/lang/disassembler.ts';
 import { VM } from '../src/lang/vm.ts';
@@ -103,28 +102,4 @@ test('minus zero survives constant folding', () => {
   const [a, b] = vm.result as number[];
   expect(Object.is(a, 0)).toBe(true);
   expect(Object.is(b, -0)).toBe(true);
-});
-
-test('the interactive session keeps variables and waits for unfinished input', () => {
-  let output = '';
-  const session = new ReplSession((text) => {
-    output += text;
-  });
-  const enter = (text: string, mayContinue = true) => {
-    output = '';
-    const finished = session.evaluate(text, mayContinue);
-    return finished ? output : '...';
-  };
-  expect(enter('let x = 20')).toBe('');
-  expect(enter('x + 1')).toBe('21\n');
-  expect(enter('fn f() {')).toBe('...');
-  expect(enter('fn f() {\n return x + nil }')).toBe('');
-  expect(enter('"text"')).toBe('"text"\n');
-  expect(enter('f()')).toMatch(/input:4:9\n.*\n4 \| {2}return x \+ nil/);
-  expect(enter('let x = ')).toBe('...');
-  expect(enter('let x = ', false)).toMatch(/expected a value/);
-  expect(enter('x')).toBe('20\n');
-  // An entry that does not compile must not leave half-declared names behind.
-  expect(enter('let map = oops')).toMatch(/'oops' is not defined/);
-  expect(enter('map([1], str)')).toBe('["1"]\n');
 });

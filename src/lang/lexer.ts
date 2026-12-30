@@ -132,6 +132,8 @@ const KEYWORD_SET: ReadonlySet<string> = new Set(KEYWORDS);
 
 export interface LexResult {
   tokens: Token[];
+  /** Where the comments are, for the formatter. */
+  comments: Span[];
   diagnostics: Diagnostic[];
   /** Set when a `${` is never closed: from here on, code and text have changed places. */
   brokenFrom: number;
@@ -144,6 +146,7 @@ export function lex(text: string): LexResult {
 class Lexer {
   private readonly text: string;
   private readonly tokens: Token[] = [];
+  private readonly comments: Span[] = [];
   private readonly diagnostics: Diagnostic[] = [];
   private pos = 0;
   private newline = false;
@@ -165,11 +168,8 @@ class Lexer {
       this.diagnostics.at(-1)!.unfinished = true;
     }
     this.push('end', this.pos);
-    return {
-      tokens: this.tokens,
-      diagnostics: this.diagnostics,
-      brokenFrom: this.brokenFrom,
-    };
+    const { tokens, comments, diagnostics, brokenFrom } = this;
+    return { tokens, comments, diagnostics, brokenFrom };
   }
 
   private next(): void {
@@ -232,7 +232,10 @@ class Lexer {
       const char = this.text[this.pos]!;
       if (char === '\n') this.newline = true;
       else if (char === '/' && this.text[this.pos + 1] === '/') {
+        const start = this.pos;
         while (this.pos < this.text.length && this.text[this.pos] !== '\n') this.pos++;
+        const { length } = this.text.slice(start, this.pos).trimEnd();
+        this.comments.push({ start, end: start + length });
         continue;
       } else if (char === '/' && this.text[this.pos + 1] === '*') {
         this.blockComment();

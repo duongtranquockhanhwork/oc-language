@@ -125,7 +125,8 @@ export class VM {
 
   private start(program: CompiledProgram): void {
     const main = new Closure(program.main, []);
-    this.openUpvalues.length = 0;
+    // A program that failed or was stopped may have left functions behind that are still in use.
+    this.closeUpvalues(0);
     this.handlers.length = 0;
     this.stack.length = 0;
     this.stack.push(main);
