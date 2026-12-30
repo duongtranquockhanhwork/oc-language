@@ -22,7 +22,7 @@ export type StackValue = Value | LoopCursor;
 export interface VmOptions {
   write?: (text: string) => void;
   /** The next line of input. Null: there will be no more. Undefined: not typed yet, so wait. */
-  readLine?: () => string | null | undefined;
+  readLine?: (prompt: string) => string | null | undefined;
   clock?: () => number;
   /** Two runs with the same seed get the same random numbers. */
   seed?: number;
@@ -49,6 +49,17 @@ export interface Handler {
   target: number;
   /** Height of the stack when the block started. */
   top: number;
+}
+
+/** Everything that changes while a program runs. */
+export interface MachineState {
+  steps: number;
+  random: number;
+  globals: (Value | undefined)[];
+  stack: StackValue[];
+  frames: Frame[];
+  openUpvalues: Upvalue[];
+  handlers: Handler[];
 }
 
 /** An array's cost in work units is its size divided by this. */
@@ -82,8 +93,6 @@ export class VM {
   private readonly context: NativeContext;
   private source = new Source('');
   private work = 0;
-  /** The prompt of an unfinished `input` is on the screen already. */
-  private prompted = false;
 
   constructor(options: VmOptions = {}) {
     this.maxCallDepth = options.maxCallDepth ?? 10_000;
@@ -91,9 +100,7 @@ export class VM {
     this.context = {
       write: options.write ?? (() => {}),
       readLine: (prompt) => {
-        if (!this.prompted) this.context.write(prompt);
-        const line = options.readLine ? options.readLine() : null;
-        this.prompted = line === undefined;
+        const line = options.readLine ? options.readLine(prompt) : null;
         if (line === undefined) throw new InputNeeded();
         return line;
       },
@@ -120,7 +127,6 @@ export class VM {
     const main = new Closure(program.main, []);
     this.openUpvalues.length = 0;
     this.handlers.length = 0;
-    this.prompted = false;
     this.stack.length = 0;
     this.stack.push(main);
     this.top = 1;
@@ -133,6 +139,36 @@ export class VM {
 
   get frame(): Frame {
     return this.frames[this.depth - 1]!;
+  }
+
+  /** The state in between two instructions. Its objects are still the ones the program uses. */
+  get state(): MachineState {
+    const { steps, globals, openUpvalues, handlers } = this;
+    return {
+      steps,
+      random: this.random.state,
+      globals,
+      stack: this.stack.slice(0, this.top),
+      frames: this.frames.slice(0, this.depth),
+      openUpvalues,
+      handlers,
+    };
+  }
+
+  /** Goes on from a state that this machine was in earlier. */
+  set state(state: MachineState) {
+    this.steps = state.steps;
+    this.random.state = state.random;
+    replace(this.globals, state.globals);
+    replace(this.stack, state.stack);
+    replace(this.frames, state.frames);
+    replace(this.openUpvalues, state.openUpvalues);
+    replace(this.handlers, state.handlers);
+    this.top = state.stack.length;
+    this.depth = state.frames.length;
+    this.status = 'ready';
+    this.error = null;
+    this.result = null;
   }
 
   /**
@@ -551,6 +587,12 @@ export class VM {
     });
     return runtimeError(fault, calls);
   }
+}
+
+/** The run loop holds on to these arrays, so their contents are replaced rather than the arrays. */
+function replace<T>(target: T[], items: T[]): void {
+  target.length = items.length;
+  for (let i = 0; i < items.length; i++) target[i] = items[i]!;
 }
 
 function wrongArity(callee: Closure | NativeFunction, given: number): Fault {

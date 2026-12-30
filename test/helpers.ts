@@ -30,7 +30,10 @@ export function runVm(text: string, options: Options = {}): Outcome & { steps: n
     write: (chunk) => {
       output += chunk;
     },
-    readLine: () => lines.shift() ?? null,
+    readLine: (prompt) => {
+      output += prompt;
+      return lines.shift() ?? null;
+    },
   });
   vm.load(text);
   while (vm.run(1_000_000) === 'ready') {

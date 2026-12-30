@@ -1,6 +1,8 @@
 import { expect, test } from 'vitest';
 import { Debugger } from '../src/lang/debugger.ts';
+import { Random } from '../src/lang/random.ts';
 import { inspectValue, type Value } from '../src/lang/values.ts';
+import { generateProgram } from './generator.ts';
 
 const PROGRAM = `fn square(n) {
   let result = n * n
@@ -23,6 +25,8 @@ function snapshot(d: Debugger): string {
     d.output,
     d.stackSections().map((s) => [s.fn, s.entries.map((e) => [e.name, show(e.value)])]),
     d.globals().map((v) => [v.name, show(v.value)]),
+    d.captured().map((v) => [v.name, show(v.value)]),
+    d.machine.error?.message,
   ]);
 }
 
@@ -52,7 +56,7 @@ test('stepping into, over and out of functions', () => {
 });
 
 test('every moment looks the same going backwards as it did going forwards', () => {
-  const d = new Debugger(`${PROGRAM}\nprint(random(), clock())`, 42);
+  const d = new Debugger(`${PROGRAM}\nprint(random(), clock())`, { seed: 42 });
   const seen = [snapshot(d)];
   while (!d.finished) {
     d.stepInstruction();
@@ -64,6 +68,71 @@ test('every moment looks the same going backwards as it did going forwards', () 
     d.back();
   }
   expect(d.steps).toBe(0);
+});
+
+test('random programs look the same from every direction, whatever state was saved', () => {
+  const random = new Random(1);
+  for (let seed = 1; seed <= 150; seed++) {
+    const d = new Debugger(generateProgram(seed), {
+      seed,
+      checkpointEvery: 1 + Math.floor(random.next() * 40),
+    });
+    const seen = [snapshot(d)];
+    while (!d.finished && seen.length < 3000) {
+      d.stepInstruction();
+      seen.push(snapshot(d));
+    }
+    for (let i = 0; i < 40; i++) {
+      const target = Math.floor(random.next() * seen.length);
+      d.seek(target);
+      expect(snapshot(d), `seed ${seed}, step ${target}`).toBe(seen[target]);
+    }
+  }
+});
+
+test('saved states keep connections between values, and loops go on inside them', () => {
+  const program = `
+let shared = [1]
+let both = {a: shared, b: shared}
+push(both.a, both)
+fn counter() {
+  let n = 0
+  return [fn() { n += 1 }, fn() => n]
+}
+let pair = counter()
+for x in shared {
+  pair[0]()
+  if len(shared) < 60 { push(shared, x) }
+}
+print(both.a == both.b, both.a == shared, shared[1] == both, len(shared), pair[1]())`;
+  const d = new Debugger(program, { checkpointEvery: 13 });
+  while (d.runSlice(1000));
+  const { steps, output } = d;
+  expect(output).toBe('true true true 60 60\n');
+  for (let target = 0; target < steps; target += 17) {
+    d.seek(target);
+    while (d.runSlice(1000));
+    expect([d.steps, d.output, d.machine.error]).toEqual([steps, output, null]);
+  }
+});
+
+test('ten steps back take less time than the run they go back over', () => {
+  const d = new Debugger('let n = 0\nwhile true { n += 1 }');
+  const start = performance.now();
+  while (d.steps < 3_000_000) d.runSlice(1_000_000);
+  const runTime = performance.now() - start;
+  const { steps } = d;
+  for (let i = 0; i < 10; i++) d.back();
+  expect(d.steps).toBe(steps - 10);
+  expect(performance.now() - start - runTime).toBeLessThan(runTime);
+});
+
+test('a very long list can be saved without running out of stack', () => {
+  const d = new Debugger('let list = nil\nfor i in 0..30000 { list = [i, list] }\nlist[0]');
+  while (d.runSlice(10_000));
+  d.back();
+  while (d.runSlice(10_000));
+  expect(d.machine.result).toBe(29_999);
 });
 
 test('stepping back by statement undoes stepping into', () => {
@@ -98,6 +167,48 @@ test('a breakpoint on a line without a statement moves to the next one', () => {
   const stops: (number | null)[] = [];
   while (!d.finished) if (!d.runSlice(1000)) stops.push(line(d));
   expect(stops).toEqual([5, 2, 2, 2, null]);
+});
+
+test('a breakpoint on the very first statement is visible before anything runs', () => {
+  const d = new Debugger('let a = 1\nprint(a)');
+  expect(d.atBreakpoint).toBe(false);
+  d.setBreakpoints([1]);
+  expect([d.steps, d.atBreakpoint]).toEqual([0, true]);
+});
+
+test('stepping over a slow function can be done in slices', () => {
+  const d = new Debugger('fn slow() { for i in 0..5000 { } }\nslow()\nprint("done")');
+  d.step('into');
+  expect(line(d)).toBe(2);
+  const goOn = d.startStep('over');
+  let slices = 1;
+  while (!goOn(1000)) slices++;
+  expect(slices).toBeGreaterThan(5);
+  expect(line(d)).toBe(3);
+});
+
+test('input is asked for once and remembered when going back', () => {
+  const d = new Debugger('let a = input("first ")\nlet b = input("second ")\nprint(a + b)');
+  while (d.runSlice(100));
+  expect([d.waitingFor, d.output]).toEqual(['first ', '']);
+  d.type('x');
+  d.setBreakpoints([3]);
+  while (d.runSlice(100));
+  expect([d.waitingFor, d.output]).toEqual(['second ', 'first x\n']);
+  // Nothing to run while waiting: going back and forth must not get stuck.
+  d.back();
+  d.seek(1000);
+  expect(d.waitingFor).toBe('second ');
+  d.type('y');
+  while (d.runSlice(100));
+  expect([d.atBreakpoint, d.output]).toEqual([true, 'first x\nsecond y\n']);
+  while (d.runSlice(100));
+  expect([d.finished, d.output]).toEqual([true, 'first x\nsecond y\nxy\n']);
+  d.seek(0);
+  expect(d.output).toBe('');
+  d.setBreakpoints([]);
+  while (d.runSlice(100));
+  expect(d.output).toBe('first x\nsecond y\nxy\n');
 });
 
 test('the standard library is skipped, but callbacks are not', () => {

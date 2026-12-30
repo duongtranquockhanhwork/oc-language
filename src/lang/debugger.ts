@@ -1,4 +1,5 @@
 import type { FunctionProto } from './bytecode.ts';
+import { type Checkpoint, Checkpoints, copyState } from './checkpoints.ts';
 import { localName } from './disassembler.ts';
 import { LoopCursor } from './operators.ts';
 import { Source, type Span } from './source.ts';
@@ -24,29 +25,73 @@ export interface Variable {
   value: Value;
 }
 
+export type StepMode = 'into' | 'over' | 'out';
+
+export interface DebuggerOptions {
+  seed?: number;
+  /** Instructions between two saved states, for tests. */
+  checkpointEvery?: number;
+}
+
+/** What has to be put back besides the machine itself. */
+interface SavedMoment extends Checkpoint {
+  outputLength: number;
+  clockReads: number;
+  linesRead: number;
+}
+
 /**
  * Runs a program under control: one instruction or one statement at a time, forwards or backwards.
  *
- * Going back does not undo anything. The VM is deterministic once the random seed and the clock are
- * fixed, so "back to step 500" means: start again and run 500 instructions.
+ * Going back does not undo anything. Once the random seed, the clock and the input are fixed, a
+ * program does exactly the same every time. So "back to step 5,000,000" means: put back the last
+ * state that was saved before it, and run the rest again.
  */
 export class Debugger {
   readonly source: Source;
+  private readonly vm: VM;
+  private readonly checkpoints: Checkpoints<SavedMoment>;
   private breakpoints: ReadonlySet<number> = new Set();
   /** Lines on which a statement starts, in ascending order. */
-  private statementLines: number[] = [];
-  output = '';
-  private vm!: VM;
-  private readonly seed: number;
-  /** Clock readings of the first run, handed out again in later runs. */
+  private readonly statementLines: number[];
+
+  // What the first pass through the program saw. Later passes get the same again.
+  private outputLog = '';
+  private outputLength = 0;
   private readonly clockLog: number[] = [];
   private clockReads = 0;
+  private readonly inputLog: (string | null)[] = [];
+  private linesRead = 0;
+  private question = '';
 
   /** Throws a CompileError when the program does not compile. */
-  constructor(text: string, seed = Math.floor(Math.random() * 2 ** 32)) {
+  constructor(text: string, options: DebuggerOptions = {}) {
     this.source = new Source(text);
-    this.seed = seed;
-    this.restart();
+    this.checkpoints = new Checkpoints(options.checkpointEvery);
+    this.vm = new VM({
+      seed: options.seed ?? Math.floor(Math.random() * 2 ** 32),
+      write: (text) => this.write(text),
+      readLine: (prompt) => {
+        const line = this.inputLog[this.linesRead];
+        this.question = line === undefined ? prompt : '';
+        if (line === undefined) return undefined;
+        this.linesRead++;
+        // A terminal shows what is typed, so the output does too.
+        this.write(`${prompt}${line ?? ''}\n`);
+        return line;
+      },
+      clock: () => {
+        if (this.clockReads === this.clockLog.length) this.clockLog.push(performance.now() / 1000);
+        return this.clockLog[this.clockReads++]!;
+      },
+    });
+    const { main } = this.vm.load(text);
+    this.statementLines = this.findStatementLines(main).sort((a, b) => a - b);
+  }
+
+  private write(text: string): void {
+    if (this.outputLength === this.outputLog.length) this.outputLog += text;
+    this.outputLength += text.length;
   }
 
   get machine(): VM {
@@ -57,8 +102,23 @@ export class Debugger {
     return this.vm.steps;
   }
 
+  /** What the program has printed up to the current moment. */
+  get output(): string {
+    return this.outputLog.slice(0, this.outputLength);
+  }
+
   get finished(): boolean {
-    return this.vm.status !== 'ready';
+    return this.vm.status === 'done' || this.vm.status === 'failed';
+  }
+
+  /** The prompt of the `input` that the program is waiting at, or null when it is not waiting. */
+  get waitingFor(): string | null {
+    return this.vm.status === 'waiting' ? this.question : null;
+  }
+
+  /** Types one line. Null means that there will be no more. */
+  type(line: string | null): void {
+    this.inputLog.push(line);
   }
 
   /** The source that the next instruction, or the error, comes from. Null once the program ends. */
@@ -86,45 +146,73 @@ export class Debugger {
 
   // Moving forwards
 
-  /** Runs one time slice. Returns false when there is nothing left to run. */
+  /** Every step of the program goes through here, so that states get saved on the way. */
+  private run(limit: number): void {
+    if (this.finished) return;
+    if (this.steps >= this.checkpoints.next) {
+      const { outputLength, clockReads, linesRead } = this;
+      const copy = copyState(this.vm.state);
+      this.checkpoints.add({ ...copy, outputLength, clockReads, linesRead });
+    }
+    this.vm.run(Math.min(limit, this.checkpoints.next - this.steps));
+  }
+
+  /** Runs one time slice. Returns false when it is time to look: the end, a breakpoint, a question. */
   runSlice(maxInstructions: number): boolean {
-    if (this.breakpoints.size === 0) {
-      this.vm.run(maxInstructions);
-      return !this.finished;
+    if (this.breakpoints.size === 0) this.run(maxInstructions);
+    else {
+      for (let i = 0; i < maxInstructions; i++) {
+        this.run(1);
+        if (!this.canRun || this.atBreakpoint) return false;
+      }
     }
-    for (let i = 0; i < maxInstructions && !this.finished; i++) {
-      this.vm.run(1);
-      if (this.atBreakpoint()) return false;
-    }
-    return !this.finished;
+    return this.canRun;
+  }
+
+  private get canRun(): boolean {
+    return this.vm.status === 'ready';
   }
 
   stepInstruction(): void {
-    this.vm.run(1);
+    this.run(1);
   }
 
   /**
-   * Runs to the start of the next statement of the user's program, up to `limit` instructions.
-   * 'into' stops anywhere, 'over' does not stop inside functions it calls, 'out' runs until the
-   * current function has returned. Returns false when the limit was reached first.
+   * Prepares to move to the start of the next statement of the user's program. 'into' stops
+   * anywhere, 'over' does not stop inside functions it calls, 'out' runs until the current function
+   * has returned. Call the result until it returns true; each call runs up to `limit` instructions,
+   * so that a step over a slow function does not freeze the page.
    */
-  step(mode: 'into' | 'over' | 'out', limit = 5_000_000): boolean {
+  startStep(mode: StepMode): (limit: number) => boolean {
     const { depth } = this.vm;
     const deepest = mode === 'into' ? Infinity : mode === 'over' ? depth : depth - 1;
-    for (let i = 0; i < limit && !this.finished; i++) {
-      this.vm.run(1);
-      if (this.atBreakpoint()) return true;
-      if (this.vm.depth <= deepest && this.atStatement()) return true;
-    }
-    return this.finished;
+    return (limit) => {
+      for (let i = 0; i < limit; i++) {
+        this.run(1);
+        if (!this.canRun || this.atBreakpoint) return true;
+        if (this.vm.depth <= deepest && this.atStatement()) return true;
+      }
+      return false;
+    };
+  }
+
+  step(mode: StepMode): void {
+    const goOn = this.startStep(mode);
+    while (!goOn(Infinity));
   }
 
   // Moving to any point in time
 
-  /** Goes to the moment after `target` instructions. */
+  /** Goes to the moment after `target` instructions, or as far as the program gets. */
   seek(target: number): void {
-    if (target < this.steps) this.restart();
-    this.runTo(target);
+    const saved = this.checkpoints.before(target);
+    if (saved && (target < this.steps || saved.state.steps > this.steps)) {
+      this.vm.state = copyState(saved.state).state;
+      this.outputLength = saved.outputLength;
+      this.clockReads = saved.clockReads;
+      this.linesRead = saved.linesRead;
+    }
+    while (this.steps < target && this.canRun) this.run(target - this.steps);
   }
 
   back(): void {
@@ -141,46 +229,26 @@ export class Debugger {
       let previous = -1;
       while (this.steps < now) {
         if (this.atStatement()) previous = this.steps;
-        this.vm.run(1);
+        this.run(1);
       }
       if (previous >= 0 || from === 0) return this.seek(Math.max(0, previous));
     }
   }
 
-  private runTo(target: number): void {
-    while (this.steps < target && !this.finished) this.vm.run(target - this.steps);
-  }
-
-  private restart(): void {
-    this.output = '';
-    this.clockReads = 0;
-    this.vm = new VM({
-      seed: this.seed,
-      write: (text) => {
-        this.output += text;
-      },
-      clock: () => {
-        if (this.clockReads === this.clockLog.length) this.clockLog.push(performance.now() / 1000);
-        return this.clockLog[this.clockReads++]!;
-      },
-    });
-    const { main } = this.vm.load(this.source.text);
-    this.statementLines = this.findStatementLines(main).sort((a, b) => a - b);
-  }
-
   get outputFull(): boolean {
-    return this.output.length > MAX_OUTPUT;
+    return this.outputLength > MAX_OUTPUT;
   }
 
   // Looking around
 
   private atStatement(): boolean {
-    if (this.finished) return false;
+    if (this.vm.depth === 0) return false;
     const { closure, ip } = this.vm.frame;
     return !closure.proto.isPrelude && closure.proto.statements.has(ip);
   }
 
-  private atBreakpoint(): boolean {
+  /** Whether the next statement has a breakpoint. */
+  get atBreakpoint(): boolean {
     if (this.breakpoints.size === 0 || !this.atStatement()) return false;
     const { closure, ip } = this.vm.frame;
     return this.breakpoints.has(this.source.position(closure.proto.spans[ip]!.start).line);

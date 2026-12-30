@@ -186,7 +186,7 @@ export class LoopCursor {
   key: Value = null;
   private position = -1;
   private source: Value[] | string | OcMap | null;
-  private keys: MapKey[] = [];
+  private readonly keys: MapKey[] = [];
   private readonly from: number = 0;
   private readonly to: number = 0;
 
@@ -244,14 +244,15 @@ export class LoopCursor {
     return `round ${position + 1} of ${rounds}`;
   }
 
-  /** The same position in a copy of the value that is being looped over. */
-  copyWith(copy: (value: Value) => Value): LoopCursor {
-    const cursor = new LoopCursor(null, { from: this.from, to: this.to });
-    cursor.source = copy(this.source) as LoopCursor['source'];
-    cursor.keys = this.keys;
-    cursor.position = this.position;
-    cursor.key = this.key;
-    cursor.item = copy(this.item);
-    return cursor;
+  /** A second cursor at the same position. */
+  clone(): LoopCursor {
+    const { from, to } = this;
+    return Object.assign(new LoopCursor(null, { from, to }), this);
+  }
+
+  /** Points the cursor at copies of the values it refers to. */
+  relink(copy: (value: Value) => Value): void {
+    this.source = copy(this.source) as LoopCursor['source'];
+    this.item = copy(this.item);
   }
 }
