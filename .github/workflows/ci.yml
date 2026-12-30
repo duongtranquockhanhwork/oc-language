@@ -3,7 +3,6 @@ name: CI
 on:
   push:
   pull_request:
-  # Started by hand from the Actions tab, this also publishes the playground to GitHub Pages.
   workflow_dispatch:
 
 permissions:
@@ -11,7 +10,10 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -23,14 +25,26 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-pages-artifact@v5
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: dist-web
 
+  # Skipped until GitHub Pages is switched on: Settings > Pages > Source > GitHub Actions.
   publish:
-    if: github.event_name == 'workflow_dispatch'
-    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && github.event.repository.has_pages
+    needs: [test, browser]
     runs-on: ubuntu-latest
     permissions:
       pages: write

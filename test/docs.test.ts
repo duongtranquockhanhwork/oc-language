@@ -1,4 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
+import { functionsPage } from '../scripts/write-docs.ts';
 import { BUILTINS } from '../src/lang/builtins.ts';
 import { Closure } from '../src/lang/callable.ts';
 import { DOCS } from '../src/lang/docs.ts';
@@ -31,6 +33,11 @@ test('everything built in is documented, once, with the right parameters', () =>
   });
   const byName = (a: unknown[], b: unknown[]) => (String(a[0]) < String(b[0]) ? -1 : 1);
   expect(documented.sort(byName)).toEqual(actual.sort(byName));
+});
+
+test('docs/functions.md is up to date (npm run docs)', () => {
+  const page = readFileSync('docs/functions.md', 'utf8').replaceAll('\r\n', '\n');
+  expect(page).toBe(functionsPage());
 });
 
 describe('examples in the documentation', () => {

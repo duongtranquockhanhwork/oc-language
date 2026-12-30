@@ -24,6 +24,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
     "format": "biome check --write .",
+    "docs": "tsx scripts/write-docs.ts",
     "bench": "npm run build:cli && node bench/run.mjs"
   },
   "devDependencies": {
