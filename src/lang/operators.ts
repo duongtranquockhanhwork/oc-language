@@ -1,5 +1,14 @@
 import type { BinaryOperator } from './ast.ts';
-import { describeValue, Fault, formatValue, MAX_ARRAY, MAX_STRING, type Value } from './values.ts';
+import {
+  describeValue,
+  Fault,
+  formatValue,
+  MAX_ARRAY,
+  MAX_STRING,
+  type MapKey,
+  type OcMap,
+  type Value,
+} from './values.ts';
 
 const VERBS = { '+': 'add', '-': 'subtract', '*': 'multiply', '/': 'divide', '%': 'divide' };
 
@@ -147,9 +156,8 @@ function arrayIndex(array: Value[], index: Value): number {
   return position;
 }
 
-export function mapKey(key: Value): number | string | boolean {
-  if (typeof key === 'string' || typeof key === 'boolean') return key;
-  if (typeof key === 'number') return key;
+export function mapKey(key: Value): MapKey {
+  if (typeof key === 'string' || typeof key === 'number' || typeof key === 'boolean') return key;
   throw new Fault(`${describeValue(key)} cannot be a map key`, 'use a string, a number or a bool');
 }
 
@@ -177,8 +185,8 @@ export class LoopCursor {
   /** The first of two loop variables: an index, or a key of a map. */
   key: Value = null;
   private position = -1;
-  private readonly source: Value[] | string | Map<number | string | boolean, Value> | null;
-  private readonly keys: (number | string | boolean)[] = [];
+  private source: Value[] | string | OcMap | null;
+  private keys: MapKey[] = [];
   private readonly from: number = 0;
   private readonly to: number = 0;
 
@@ -225,5 +233,25 @@ export class LoopCursor {
   /** With one loop variable, a map gives its keys and everything else its items. */
   get single(): Value {
     return this.source instanceof Map ? this.key : this.item;
+  }
+
+  /** How far the loop has come, for the debugger: "round 2 of 5". */
+  get progress(): string {
+    const { source, position } = this;
+    if (position < 0) return 'not started';
+    const rounds =
+      source instanceof Map ? this.keys.length : (source?.length ?? this.to - this.from);
+    return `round ${position + 1} of ${rounds}`;
+  }
+
+  /** The same position in a copy of the value that is being looped over. */
+  copyWith(copy: (value: Value) => Value): LoopCursor {
+    const cursor = new LoopCursor(null, { from: this.from, to: this.to });
+    cursor.source = copy(this.source) as LoopCursor['source'];
+    cursor.keys = this.keys;
+    cursor.position = this.position;
+    cursor.key = this.key;
+    cursor.item = copy(this.item);
+    return cursor;
   }
 }

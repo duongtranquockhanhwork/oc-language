@@ -35,6 +35,28 @@ test('a program can be paused after any instruction', () => {
   expect(paused.steps).toBe(whole.steps);
 });
 
+test('a program waits for input without losing its place', () => {
+  const typed: (string | null)[] = [];
+  let output = '';
+  const vm = new VM({
+    write: (text) => {
+      output += text;
+    },
+    readLine: () => typed.shift(),
+  });
+  vm.load('let a = input("a? ")\nlet b = input("b? ")\nprint(a, b)');
+  expect(vm.run()).toBe('waiting');
+  const { steps } = vm;
+  expect(vm.run()).toBe('waiting');
+  expect(vm.steps).toBe(steps);
+  expect(output).toBe('a? ');
+  typed.push('one');
+  expect(vm.run()).toBe('waiting');
+  typed.push(null);
+  expect(vm.run()).toBe('done');
+  expect(output).toBe('a? b? one nil\n');
+});
+
 test('expensive built-ins shorten the time slice', () => {
   const vm = new VM();
   vm.load('while true { range(1000000) }');

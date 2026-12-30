@@ -15,11 +15,23 @@ export const MAX_ARRAY = 1 << 20;
  */
 export class Fault extends Error {
   readonly hint: string | undefined;
+  /** What the program itself passed to `fail`. */
+  readonly value: Value;
 
-  constructor(message: string, hint?: string) {
+  constructor(message: string, hint?: string, value: Value = null) {
     super(message);
     this.hint = hint;
+    this.value = value;
   }
+}
+
+/** What `catch error` receives. */
+export function errorValue(message: string, line: number, value: Value): OcMap {
+  return new Map<MapKey, Value>([
+    ['message', message],
+    ['line', line],
+    ['value', value],
+  ]);
 }
 
 export type TypeName = 'number' | 'string' | 'bool' | 'nil' | 'array' | 'map' | 'function';

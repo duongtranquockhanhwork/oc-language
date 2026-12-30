@@ -5,6 +5,7 @@ import {
   Fault,
   formatValue,
   MAX_ARRAY,
+  MAX_STRING,
   type OcMap,
   type TypeName,
   typeName,
@@ -47,13 +48,16 @@ function wrongArgument(name: string, value: Value, expected: string): Fault {
   return new Fault(`${name} needs ${expected}, but got ${describeValue(value)}`);
 }
 
-// Output and types
+// Output, input and types
 
 define('print', [0, Infinity], (args, context) => {
   const line = checkLength(args.map(formatValue).join(' '));
   context.charge(line.length);
   context.write(`${line}\n`);
   return null;
+});
+define('input', [0, 1], (args, context) => {
+  return context.readLine(args.length > 0 ? formatValue(args[0]!) : '');
 });
 define('str', 1, ([value]) => formatValue(value!));
 define('num', 1, (args) => {
@@ -62,13 +66,23 @@ define('num', 1, (args) => {
 });
 define('type', 1, ([value]) => typeName(value!));
 define('fail', 1, ([value]) => {
-  throw new Fault(formatValue(value!));
+  // An error that was caught can be passed on as it is.
+  const caught = value instanceof Map ? value.get('message') : undefined;
+  throw new Fault(typeof caught === 'string' ? caught : formatValue(value!), undefined, value!);
 });
 define('assert', [1, 2], (args) => {
   if (!arg('assert', args, 0, 'bool')) {
     throw new Fault(args.length > 1 ? formatValue(args[1]!) : 'assertion failed');
   }
   return null;
+});
+
+define('equal', 2, ([a, b], context) => equal(a!, b!, context));
+define('copy', 1, ([value], context) => {
+  if (Array.isArray(value)) return list([...value], context);
+  if (!(value instanceof Map)) throw wrongArgument('copy', value!, 'an array or a map');
+  context.charge(value.size);
+  return new Map(value);
 });
 
 // Arrays, maps and strings
@@ -153,12 +167,30 @@ define('find', 2, (args, context) => {
 });
 define('keys', 1, (args, context) => list([...arg('keys', args, 0, 'map').keys()], context));
 define('values', 1, (args, context) => list([...arg('values', args, 0, 'map').values()], context));
-define('range', [1, 2], (args, context) => {
+define('range', [1, 3], (args, context) => {
   const from = args.length > 1 ? wholeNumber(args[0]!, 'the start of a range') : 0;
-  const to = wholeNumber(args[args.length - 1]!, 'the end of a range');
-  if (to - from > MAX_ARRAY) throw tooManyItems();
+  const to = wholeNumber(args.length > 1 ? args[1]! : args[0]!, 'the end of a range');
+  const step = args.length > 2 ? wholeNumber(args[2]!, 'the step of a range') : 1;
+  if (step === 0) throw new Fault('the step of a range cannot be 0');
+  const length = Math.max(0, Math.ceil((to - from) / step));
+  if (length > MAX_ARRAY) throw tooManyItems();
   return list(
-    Array.from({ length: Math.max(0, to - from) }, (_, i) => from + i),
+    Array.from({ length }, (_, i) => from + i * step),
+    context,
+  );
+});
+define('repeat', 2, (args, context) => {
+  const [target, count] = [args[0]!, wholeNumber(args[1]!, 'the number of times')];
+  if (count < 0) throw new Fault(`cannot repeat something ${count} times`);
+  if (typeof target === 'string') {
+    checkSize(target.length * count);
+    context.charge(target.length * count);
+    return target.repeat(count);
+  }
+  if (!Array.isArray(target)) throw wrongArgument('repeat', target, 'a string or an array');
+  if (target.length * count > MAX_ARRAY) throw tooManyItems();
+  return list(
+    Array.from({ length: target.length * count }, (_, i) => target[i % target.length]!),
     context,
   );
 });
@@ -210,25 +242,73 @@ define('replace', 3, (args, context) => {
   const pieces = text.split(from);
   const length = text.length + (pieces.length - 1) * (to.length - from.length);
   context.charge(text.length + length);
-  // Check before building the result, which could be far longer than both inputs.
-  if (length > MAX_ARRAY * 16) throw new Fault('the result of replace is too long');
+  // Checked before building the result, which could be far longer than both inputs.
+  checkSize(length);
   return pieces.join(to);
 });
 define('upper', 1, (args) => arg('upper', args, 0, 'string').toUpperCase());
 define('lower', 1, (args) => arg('lower', args, 0, 'string').toLowerCase());
 define('trim', 1, (args) => arg('trim', args, 0, 'string').trim());
+define('starts_with', 2, (args) =>
+  arg('starts_with', args, 0, 'string').startsWith(arg('starts_with', args, 1, 'string')),
+);
+define('ends_with', 2, (args) =>
+  arg('ends_with', args, 0, 'string').endsWith(arg('ends_with', args, 1, 'string')),
+);
+for (const name of ['pad_left', 'pad_right'] as const) {
+  define(name, [2, 3], (args, context) => {
+    const text = arg(name, args, 0, 'string');
+    const width = wholeNumber(args[1]!, 'the width');
+    const fill = args.length > 2 ? arg(name, args, 2, 'string') : ' ';
+    checkSize(width);
+    context.charge(Math.max(0, width));
+    return name === 'pad_left' ? text.padStart(width, fill) : text.padEnd(width, fill);
+  });
+}
+define('code', 1, (args) => {
+  const code = arg('code', args, 0, 'string').codePointAt(0);
+  if (code === undefined) throw new Fault('code needs a character, but got an empty string');
+  return code;
+});
+define('char', 1, (args) => {
+  const code = wholeNumber(args[0]!, 'a character code');
+  if (code < 0 || code > 0x10ffff) throw new Fault(`there is no character with the code ${code}`);
+  return String.fromCodePoint(code);
+});
 
 // Numbers
 
-for (const name of ['floor', 'ceil', 'abs', 'sqrt', 'sin', 'cos'] as const) {
+for (const name of ['floor', 'ceil', 'abs', 'sin', 'cos'] as const) {
   define(name, 1, (args) => Math[name](arg(name, args, 0, 'number')));
 }
-define('round', 1, (args) => {
-  // Halves round away from zero, unlike Math.round, which rounds -2.5 to -2.
+define('round', [1, 2], (args) => {
   const value = arg('round', args, 0, 'number');
-  return Math.sign(value) * Math.round(Math.abs(value));
+  const digits = args.length > 1 ? wholeNumber(args[1]!, 'the number of digits') : 0;
+  if (digits < 0 || digits > 15) throw new Fault('round can keep 0 to 15 digits');
+  return Math.sign(value) * roundHalfUp(Math.abs(value), digits);
 });
-define('pow', 2, (args) => arg('pow', args, 0, 'number') ** arg('pow', args, 1, 'number'));
+// These have no answer for some numbers. JavaScript would carry on with "not a number".
+define('sqrt', 1, (args) => {
+  const value = arg('sqrt', args, 0, 'number');
+  if (value < 0) throw new Fault(`${value} has no square root`);
+  return Math.sqrt(value);
+});
+define('pow', 2, (args) => {
+  const [base, exponent] = [arg('pow', args, 0, 'number'), arg('pow', args, 1, 'number')];
+  if (base === 0 && exponent < 0) throw new Fault('division by zero');
+  const result = base ** exponent;
+  if (Number.isNaN(result)) throw new Fault(`${base} has no power ${exponent}`);
+  return result;
+});
+define('log', [1, 2], (args) => {
+  const value = arg('log', args, 0, 'number');
+  if (value <= 0) throw new Fault(`${value} has no logarithm`);
+  if (args.length === 1) return Math.log(value);
+  const base = arg('log', args, 1, 'number');
+  if (base <= 0 || base === 1) throw new Fault(`${base} cannot be the base of a logarithm`);
+  if (base === 10) return Math.log10(value);
+  return base === 2 ? Math.log2(value) : Math.log(value) / Math.log(base);
+});
 for (const name of ['min', 'max'] as const) {
   define(name, [1, Infinity], (args) => {
     const numbers = args.length === 1 && Array.isArray(args[0]) ? args[0] : args;
@@ -239,10 +319,56 @@ for (const name of ['min', 'max'] as const) {
     return best;
   });
 }
-define('random', 0, (_, context) => context.random());
+define('random', [0, 1], (args, context) => {
+  if (args.length === 0) return context.random();
+  const limit = wholeNumber(args[0]!, 'the limit');
+  if (limit < 1) throw new Fault('random needs a limit of at least 1');
+  return Math.floor(context.random() * limit);
+});
 define('clock', 0, (_, context) => context.clock());
 
 function list(items: Value[], context: NativeContext): Value[] {
   context.charge(items.length);
   return items;
+}
+
+function checkSize(length: number): void {
+  if (length > MAX_STRING) throw new Fault(`string is longer than ${MAX_STRING} characters`);
+}
+
+/** Works on the decimal digits, so that 1.005 becomes 1.01 although it is stored as 1.00499... */
+function roundHalfUp(value: number, digits: number): number {
+  const text = String(value);
+  if (/[a-z]/.test(text)) return value < 1 ? Number(value.toFixed(digits)) : value;
+  const shifted = Number(`${text}e${digits}`);
+  return shifted > Number.MAX_SAFE_INTEGER ? value : Number(`${Math.round(shifted)}e-${digits}`);
+}
+
+/** Compares arrays and maps by what is in them. Keeps its own list of work: values can be deep. */
+function equal(a: Value, b: Value, context: NativeContext): boolean {
+  const seen = new Map<Value, Set<Value>>();
+  const pairs: [Value, Value][] = [[a, b]];
+  for (let pair = pairs.pop(); pair; pair = pairs.pop()) {
+    const [x, y] = pair;
+    if (x === y) continue;
+    if (Array.isArray(x) && Array.isArray(y)) {
+      if (x.length !== y.length) return false;
+      // Values can contain themselves. A pair that is being compared already needs no second look.
+      if (seen.get(x)?.has(y)) continue;
+      seen.set(x, (seen.get(x) ?? new Set()).add(y));
+      context.charge(x.length);
+      for (let i = 0; i < x.length; i++) pairs.push([x[i]!, y[i]!]);
+    } else if (x instanceof Map && y instanceof Map) {
+      if (x.size !== y.size) return false;
+      if (seen.get(x)?.has(y)) continue;
+      seen.set(x, (seen.get(x) ?? new Set()).add(y));
+      context.charge(x.size);
+      for (const [key, value] of x) {
+        const other = y.get(key);
+        if (other === undefined) return false;
+        pairs.push([value, other]);
+      }
+    } else return false;
+  }
+  return true;
 }

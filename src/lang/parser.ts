@@ -9,7 +9,7 @@ import type {
   Program,
   Stmt,
 } from './ast.ts';
-import { lex, type Token, type TokenType } from './lexer.ts';
+import { KEYWORDS, lex, type Token, type TokenType } from './lexer.ts';
 import type { Diagnostic, Span } from './source.ts';
 
 /** How tightly each binary operator binds. Higher binds tighter. */
@@ -37,6 +37,7 @@ const STATEMENT_STARTS = new Set<TokenType>([
   'if',
   'while',
   'for',
+  'try',
   'break',
   'continue',
   'return',
@@ -50,6 +51,11 @@ const FOREIGN_WORDS: Record<string, string> = {
   func: "use 'fn' to make a function",
   def: "use 'fn' to make a function",
   elif: "use 'else if'",
+  foreach: "use 'for item in list { ... }'",
+  throw: 'use fail(message)',
+  raise: 'use fail(message)',
+  import: 'a program is a single file: there are no modules',
+  class: 'there are no classes: a map can hold values and functions',
 };
 
 export interface ParseResult {
@@ -61,23 +67,41 @@ export interface ParseResult {
 class ParseAbort extends Error {}
 
 export function parse(text: string): ParseResult {
-  const { tokens, diagnostics } = lex(text);
-  const parser = new Parser(tokens, diagnostics);
+  const { tokens, diagnostics, brokenFrom } = lex(text);
+  const parser = new Parser(text, tokens, diagnostics, brokenFrom);
   const program = parser.program();
-  diagnostics.sort((a, b) => a.span.start - b.span.start);
-  return { program, diagnostics };
+  return { program, diagnostics: firstPerLine(text, diagnostics) };
+}
+
+/** A second error on the same line is nearly always a consequence of the first. */
+function firstPerLine(text: string, diagnostics: Diagnostic[]): Diagnostic[] {
+  let lineEnd = -1;
+  return diagnostics
+    .sort((a, b) => a.span.start - b.span.start)
+    .filter(({ span }) => {
+      if (span.start <= lineEnd) return false;
+      const newline = text.indexOf('\n', span.start);
+      lineEnd = newline < 0 ? text.length : newline;
+      return true;
+    });
 }
 
 class Parser {
+  private readonly text: string;
   private readonly tokens: Token[];
   private readonly diagnostics: Diagnostic[];
+  private readonly brokenFrom: number;
   private index = 0;
   /** Open parentheses and brackets. Line breaks inside them do not end a statement. */
   private grouping = 0;
+  /** A block that looks closed too late or too early, going by its indentation. */
+  private oddBlock: Token | null = null;
 
-  constructor(tokens: Token[], diagnostics: Diagnostic[]) {
+  constructor(text: string, tokens: Token[], diagnostics: Diagnostic[], brokenFrom: number) {
+    this.text = text;
     this.tokens = tokens;
     this.diagnostics = diagnostics;
+    this.brokenFrom = brokenFrom;
   }
 
   program(): Program {
@@ -109,13 +133,21 @@ class Parser {
       return;
     }
     const previous = this.tokens[this.index - 1]!;
-    const word = previous.type === 'name' ? FOREIGN_WORDS[previous.text] : undefined;
-    if (word) this.fail(`'${previous.text}' is not a keyword here`, previous.span, word);
+    const isWord = previous.type === 'name';
+    const advice = isWord && Object.hasOwn(FOREIGN_WORDS, previous.text);
+    if (advice) {
+      const hint = FOREIGN_WORDS[previous.text];
+      this.fail(`'${previous.text}' is not a keyword here`, previous.span, hint);
+    }
     if (token.type === '=') this.fail('this cannot be assigned to', previous.span);
+    const looksLikeCall =
+      isWord && ['name', 'number', 'string', 'templateStart'].includes(token.type);
     this.fail(
       `expected a new line before ${describe(token)}`,
       token.span,
-      "put each statement on its own line, or separate them with ';'",
+      looksLikeCall
+        ? `to call a function, use parentheses: ${previous.text}(...)`
+        : "put each statement on its own line, or separate them with ';'",
     );
   }
 
@@ -154,11 +186,17 @@ class Parser {
         return { kind: 'fnDecl', binding, fn, span: fn.span };
       }
       case '{': {
+        if (this.startsMap()) break;
         const block = this.block();
         return { kind: 'block', block, span: block.span };
       }
+      case '}':
+        this.fail("this '}' has no matching '{'");
+        break;
       case 'if':
         return this.ifStatement();
+      case 'try':
+        return this.tryStatement();
       case 'while': {
         this.index++;
         const condition = this.condition();
@@ -181,6 +219,13 @@ class Parser {
       }
     }
     return this.expressionStatement();
+  }
+
+  /** `{ name: value }` at the start of a statement is a map. No statement begins with `name:`. */
+  private startsMap(): boolean {
+    const [key, colon] = this.tokens.slice(this.index + 1, this.index + 3);
+    if (colon?.type !== ':') return false;
+    return key!.type === 'string' || key!.type === 'number' || isWord(key!);
   }
 
   private expressionStatement(): Stmt {
@@ -212,6 +257,18 @@ class Parser {
     return { kind: 'if', condition, then, otherwise, span: this.from(start) };
   }
 
+  private tryStatement(): Stmt {
+    const start = this.advance();
+    const body = this.block();
+    this.expect('catch', 'write: try { ... } catch error { ... }');
+    if (this.at('(')) {
+      this.fail("expected '{' but found '('", undefined, 'write: catch error { ... }');
+    }
+    const binding = this.at('name') ? this.binding('a variable name') : null;
+    const handler = this.block();
+    return { kind: 'try', body, binding, handler, span: this.from(start) };
+  }
+
   private forStatement(): Stmt {
     const start = this.advance();
     const bindings = [this.binding('a variable name')];
@@ -240,14 +297,32 @@ class Parser {
   }
 
   private block(): Block {
-    const start = this.expect('{');
+    const start = this.expect('{', 'the body goes in braces: { ... }');
     // A function body inside parentheses goes back to one statement per line.
     const grouping = this.grouping;
     this.grouping = 0;
     const body = this.statements('}');
-    this.expect('}');
+    this.closeBlock(start);
     this.grouping = grouping;
     return { body, span: this.from(start) };
+  }
+
+  /**
+   * When a brace is missing, the end of the program is the last place to look for it. Blocks usually
+   * close at the indentation of the line that opened them, and the first that does not is the suspect.
+   */
+  private closeBlock(start: Token): void {
+    if (this.at('end')) {
+      const { span } = this.oddBlock ?? start;
+      this.fail("this '{' is never closed", span, "add a '}' where the block ends");
+    }
+    const end = this.advance();
+    if (end.newlineBefore && this.indentOf(end) !== this.indentOf(start)) this.oddBlock ??= start;
+  }
+
+  private indentOf({ span }: Token): number {
+    const lineStart = this.text.lastIndexOf('\n', span.start - 1) + 1;
+    return this.text.slice(lineStart).search(/\S/);
   }
 
   private binding(what: string): Binding {
@@ -334,7 +409,7 @@ class Parser {
         this.index++;
         this.grouping++;
         const index = this.expression();
-        this.expect(']');
+        this.expect(']', this.at(':') ? 'to take a part, use slice(list, from, to)' : undefined);
         this.grouping--;
         expr = { kind: 'index', target: expr, index, span: this.from(first) };
       } else return expr;
@@ -366,6 +441,8 @@ class Parser {
         return { kind: 'name', name: token.text, span };
       case 'templateStart':
         return this.template(token);
+      case 'if':
+        return this.choice(token);
       case 'fn': {
         const fn = this.functionRest(null, token);
         return { kind: 'fn', fn, span: fn.span };
@@ -386,8 +463,28 @@ class Parser {
         return { kind: 'map', entries, span: this.from(token) };
       }
     }
-    this.index--;
-    this.fail(`expected a value but found ${describe(token)}`, span);
+    const isDecimal = token.type === '.' && this.at('number');
+    if (token.type !== 'end') this.index--;
+    const hint = isDecimal ? 'write a digit before the dot: 0.5' : undefined;
+    this.fail(`expected a value but found ${describe(token)}`, span, hint);
+  }
+
+  /** `if test { a } else { b }` where a value is expected. Each branch is a single expression. */
+  private choice(start: Token): Expr {
+    const condition = this.condition();
+    const then = this.branch();
+    this.expect('else', "an 'if' that gives a value needs an 'else' too");
+    const otherwise = this.at('if') ? this.choice(this.advance()) : this.branch();
+    return { kind: 'choice', condition, then, otherwise, span: this.from(start) };
+  }
+
+  private branch(): Expr {
+    this.expect('{', 'each value goes in braces: { ... }');
+    this.grouping++;
+    const value = this.expression();
+    this.expect('}', "an 'if' that gives a value has one value in each branch");
+    this.grouping--;
+    return value;
   }
 
   private template(start: Token): Expr {
@@ -427,10 +524,7 @@ class Parser {
   /** A name after a dot or before a colon. Keywords are fine here: `token.in`. */
   private fieldName(): Expr {
     const token = this.peek();
-    const isWord = token.type === 'name' || /^[a-z]+$/.test(token.type);
-    if (!isWord || ['number', 'string', 'end'].includes(token.type)) {
-      this.fail(`expected a name but found ${describe(token)}`);
-    }
+    if (!isWord(token)) this.fail(`expected a name but found ${describe(token)}`);
     this.index++;
     return { kind: 'literal', value: token.text || token.type, span: token.span };
   }
@@ -484,9 +578,18 @@ class Parser {
   }
 
   private fail(message: string, span: Span = this.peek().span, hint?: string): never {
-    this.diagnostics.push({ kind: 'syntax', message, span, hint });
+    // The lexer has reported these already.
+    const known = this.tokens[this.index - 1]?.broken || this.peek().span.start > this.brokenFrom;
+    if (!known) {
+      this.diagnostics.push({ kind: 'syntax', message, span, hint, unfinished: this.at('end') });
+    }
     throw new ParseAbort();
   }
+}
+
+/** A name or a keyword. After a dot or before a colon, both are just words. */
+function isWord(token: Token): boolean {
+  return token.type === 'name' || (KEYWORDS as readonly string[]).includes(token.type);
 }
 
 function join(a: Span, b: Span): Span {

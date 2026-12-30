@@ -23,7 +23,7 @@ export class ReplSession {
       this.vm.load(this.history.replace(/[^\n]/g, ' ') + entry);
     } catch (error) {
       if (!(error instanceof CompileError)) throw error;
-      const unfinished = error.diagnostics.every((d) => d.message.endsWith('end of the program'));
+      const unfinished = error.diagnostics.every((d) => d.unfinished);
       if (unfinished && mayContinue) return false;
       this.print(error.diagnostics.map((d) => renderDiagnostic(d, source)).join('\n\n'));
       return true;

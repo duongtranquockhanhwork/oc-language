@@ -55,6 +55,8 @@ export interface Diagnostic {
   hint?: string | undefined;
   /** Calls that led to a runtime error, innermost first. */
   trace?: TraceEntry[];
+  /** The program stopped too early, so more text may still complete it. */
+  unfinished?: boolean;
 }
 
 /** Thrown when a program cannot be compiled. Carries every problem found, not only the first. */

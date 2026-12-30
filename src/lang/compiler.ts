@@ -65,6 +65,10 @@ export class GlobalTable {
     return this.user.get(name) ?? this.prelude.get(name);
   }
 
+  isLibrary(name: string): boolean {
+    return !this.user.has(name) && this.prelude.has(name);
+  }
+
   /** Returns a function that forgets everything declared after this moment. */
   checkpoint(): () => void {
     const count = this.names.length;
@@ -135,6 +139,8 @@ interface LoopState {
   start: number;
   /** Locals that exist outside the loop body; the rest are dropped by break and continue. */
   localCount: number;
+  /** Try blocks around the loop; those inside it are left by break and continue. */
+  tries: number;
   breaks: number[];
 }
 
@@ -158,6 +164,8 @@ class FunctionCompiler {
   private readonly locals: Local[] = [];
   private readonly loops: LoopState[] = [];
   private depth = 0;
+  /** Try blocks open at this point of the function. */
+  private tries = 0;
 
   constructor(
     parent: FunctionCompiler | null,
@@ -260,6 +268,7 @@ class FunctionCompiler {
         this.function(stmt.fn);
         return;
       case 'expr':
+        if (stmt.expr.kind !== 'call') this.unusedValue(stmt.expr);
         this.expression(stmt.expr);
         this.emit(Op.Pop, stmt.span);
         return;
@@ -273,11 +282,14 @@ class FunctionCompiler {
         return this.whileStatement(stmt);
       case 'for':
         return this.forStatement(stmt);
+      case 'try':
+        return this.tryStatement(stmt);
       case 'break':
       case 'continue': {
         const loop = this.loops.at(-1);
         if (!loop) return this.problem(`'${stmt.kind}' outside a loop`, stmt.span);
         this.dropLocals(loop.localCount, stmt.span);
+        this.leaveTries(loop.tries, stmt.span);
         if (stmt.kind === 'continue') this.emit(Op.Jump, stmt.span, loop.start);
         else loop.breaks.push(this.emitJump(Op.Jump, stmt.span));
         return;
@@ -286,9 +298,20 @@ class FunctionCompiler {
         if (!this.parent) return this.problem("'return' outside a function", stmt.span);
         if (stmt.value) this.expression(stmt.value);
         else this.emit(Op.Nil, stmt.span);
+        this.leaveTries(0, stmt.span);
         this.emit(Op.Return, stmt.span);
         return;
     }
+  }
+
+  /** Only a call can do something besides giving a value. Anything else alone on a line is a slip. */
+  private unusedValue({ kind, span, ...expr }: Expr): void {
+    let hint = 'print it, store it in a variable, or remove it';
+    if (kind === 'binary' && 'op' in expr && expr.op === '==')
+      hint = "to change a variable, use '='";
+    if (kind === 'unary') hint = 'to go on from the line above, end that line with an operator';
+    if (kind === 'name') hint = 'to call a function, add parentheses: name()';
+    this.problem('this value is never used', span, hint, 'syntax');
   }
 
   private block(block: Block): void {
@@ -363,13 +386,40 @@ class FunctionCompiler {
   }
 
   private loopBody(start: number, span: Span, body: () => void, exit: number): void {
-    const loop: LoopState = { start, localCount: this.locals.length, breaks: [] };
+    const { tries } = this;
+    const loop: LoopState = { start, localCount: this.locals.length, tries, breaks: [] };
     this.loops.push(loop);
     body();
     this.loops.pop();
     this.emit(Op.Jump, span, start);
     this.patch(exit);
     for (const jump of loop.breaks) this.patch(jump);
+  }
+
+  private tryStatement(stmt: Extract<Stmt, { kind: 'try' }>): void {
+    const { body, binding, handler, span } = stmt;
+    const keyword = { start: span.start, end: span.start + 'try'.length };
+    const end = { start: body.span.end - 1, end: body.span.end };
+    const toHandler = this.emitJump(Op.Try, keyword);
+    this.tries++;
+    this.block(body);
+    this.tries--;
+    this.emit(Op.EndTry, end);
+    const toEnd = this.emitJump(Op.Jump, end);
+
+    // The machine gets here with the stack as it was at `Op.Try`, plus the error.
+    this.patch(toHandler);
+    const localCount = this.locals.length;
+    this.depth++;
+    this.declareLocal(binding?.name ?? '(error)', binding?.span ?? handler.span);
+    for (const inner of handler.body) this.statement(inner);
+    this.endScope(localCount, handler.span);
+    this.patch(toEnd);
+  }
+
+  /** Before jumping out of try blocks, the machine has to forget their handlers. */
+  private leaveTries(downTo: number, span: Span): void {
+    for (let i = this.tries; i > downTo; i--) this.emit(Op.EndTry, span);
   }
 
   private assignment(stmt: Extract<Stmt, { kind: 'assign' }>): void {
@@ -432,6 +482,15 @@ class FunctionCompiler {
         this.emit(Op.CheckBool, expr.right.span);
         return this.patch(end);
       }
+      case 'choice': {
+        this.expression(expr.condition);
+        const skip = this.emitJump(Op.JumpIfFalse, expr.condition.span);
+        this.expression(expr.then);
+        const end = this.emitJump(Op.Jump, expr.then.span);
+        this.patch(skip);
+        this.expression(expr.otherwise);
+        return this.patch(end);
+      }
       case 'call':
         this.expression(expr.callee);
         for (const arg of expr.args) this.expression(arg);
@@ -470,17 +529,17 @@ class FunctionCompiler {
     const upvalue = this.resolveUpvalue(name);
     if (upvalue >= 0) return this.emit(get ? Op.GetUpvalue : Op.SetUpvalue, span, upvalue);
     const global = this.globals.resolve(name);
-    if (global !== undefined) return this.emit(get ? Op.GetGlobal : Op.SetGlobal, span, global);
     const builtin = BUILTINS.findIndex((b) => b.name === name);
-    if (builtin < 0) return this.unknownName(name, span);
-    if (!get) {
+    if (global === undefined && builtin < 0) return this.unknownName(name, span);
+    if (!get && (global === undefined || this.globals.isLibrary(name))) {
       return this.problem(
-        `'${name}' is a built-in function and cannot be changed`,
+        `'${name}' is built in and cannot be changed`,
         span,
         `declare your own with: let ${name} = ...`,
       );
     }
-    this.emit(Op.GetBuiltin, span, builtin);
+    if (global === undefined) this.emit(Op.GetBuiltin, span, builtin);
+    else this.emit(get ? Op.GetGlobal : Op.SetGlobal, span, global);
   }
 
   private resolveLocal(name: string): number {
@@ -515,7 +574,12 @@ class FunctionCompiler {
   private unknownName(name: string, span: Span): void {
     const known = this.globals.visibleNames();
     for (let fn: FunctionCompiler | null = this; fn; fn = fn.parent) {
-      known.push(...fn.locals.map((l) => l.name).filter((n) => n !== '(loop)'));
+      if (fn.parent && fn.node.name === name) {
+        // `let f = fn() => f()` inside a block: f only exists once the whole line is done.
+        const hint = `write fn ${name}(...) { ... }, which can call itself`;
+        return this.problem(`'${name}' does not exist yet at this point`, span, hint);
+      }
+      known.push(...fn.locals.map((l) => l.name).filter((n) => !n.startsWith('(')));
     }
     const foreign = Object.hasOwn(FOREIGN_NAMES, name) ? FOREIGN_NAMES[name] : undefined;
     const guess = foreign ?? closestName(name, known);
@@ -544,8 +608,8 @@ class FunctionCompiler {
     this.code[hole] = this.code.length;
   }
 
-  private problem(message: string, span: Span, hint?: string): void {
-    this.problems.push({ kind: 'name', message, span, hint });
+  private problem(message: string, span: Span, hint?: string, kind: 'name' | 'syntax' = 'name') {
+    this.problems.push({ kind, message, span, hint });
   }
 }
 

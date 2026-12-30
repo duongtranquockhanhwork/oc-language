@@ -25,6 +25,13 @@ table('numbers', [
   ['0.1 + 0.2', '0.30000000000000004'],
   ['round(-2.5)', '-3'],
   ['round(2.4)', '2'],
+  ['round(1.005, 2)', '1.01'],
+  ['round(-1234.5678, 2)', '-1234.57'],
+  ['round(0.0000001, 3)', '0'],
+  ['round(1e300, 5)', '1e+300'],
+  ['round(12, 5)', '12'],
+  ['log(8, 2)', '3'],
+  ['log(1)', '0'],
   ['max(3, 9, 4) - min([3, 9, 4])', '6'],
   ['pow(2, 10)', '1024'],
 ]);
@@ -40,6 +47,23 @@ table('logic', [
   ['1 == "1"', 'false'],
   ['nil == false', 'false'],
   ['[1] == [1]', 'false'],
+  ['equal([1, {a: [2]}], [1, {a: [2]}])', 'true'],
+  ['equal([1, {a: [2]}], [1, {a: [3]}])', 'false'],
+  ['equal({a: 1, b: 2}, {b: 2, a: 1})', 'true'],
+  ['equal({a: nil}, {b: nil})', 'false'],
+  ['equal([1], [1, 2])', 'false'],
+  ['equal([], {})', 'false'],
+  ['equal(print, print)', 'true'],
+]);
+
+table('choosing a value', [
+  ['if 1 < 2 { "yes" } else { "no" }', 'yes'],
+  ['if 1 > 2 { "yes" } else if 1 == 1 { "maybe" } else { "no" }', 'maybe'],
+  ['if true { 1 } else { 1 / 0 }', '1'],
+  ['1 + if false { 1 } else { 2 } * 3', '7'],
+  ['if true { [1, 2] } else { [] }[1]', '2'],
+  ['map(range(3), fn(i) => if i == 1 { "#" } else { "." })', '[".", "#", "."]'],
+  ['if true { {a: 1} } else { nil }', '{a: 1}'],
 ]);
 
 table('strings', [
@@ -59,6 +83,11 @@ table('strings', [
   ['num(" 42.5 ")', '42.5'],
   ['num("42x")', 'nil'],
   ['num("")', 'nil'],
+  ['code("ố") == code(char(7889))', 'true'],
+  ['char(128012) + repeat("-", 3)', '🐌---'],
+  ['pad_left("7", 3) + pad_right("ab", 4) + "|"', '  7ab  |'],
+  ['pad_left("long", 2)', 'long'],
+  ['starts_with("ốc sên", "ốc") and ends_with("ốc sên", "sên")', 'true'],
 ]);
 
 table('arrays', [
@@ -68,6 +97,10 @@ table('arrays', [
   ['range(4)', '[0, 1, 2, 3]'],
   ['range(2, 5)', '[2, 3, 4]'],
   ['range(5, 2)', '[]'],
+  ['range(5, 2, -1)', '[5, 4, 3]'],
+  ['range(0, 10, 4)', '[0, 4, 8]'],
+  ['repeat([0, 1], 2)', '[0, 1, 0, 1]'],
+  ['repeat([], 5)', '[]'],
   ['slice([1, 2, 3, 4], 1, 3)', '[2, 3]'],
   ['reverse([1, 2, 3])', '[3, 2, 1]'],
   ['sort([10, 9, 1])', '[1, 9, 10]'],
@@ -186,21 +219,117 @@ describe('statements', () => {
   test('a line break ends a statement, except inside parentheses', () => {
     const program = `
       let a = 5
-      -a
       let b = (5
         - 2)
       let c = a
         + b
       let d = c
-      [1, 2]
+      (fn() { print("not a call of c") })()
       print(a, b, c, d); print("same line")`;
-    expect(lines(program)).toEqual(['5 3 8 8', 'same line']);
+    expect(lines(program)).toEqual(['not a call of c', '5 3 8 8', 'same line']);
   });
 
   test('the value of a program is its last expression', () => {
     expect(runVm('let a = 2\na * 3').result).toBe('6');
     expect(runVm('let a = 2').result).toBe('nil');
+    expect(runVm('{a: 1, "b c": 2}').result).toBe('{a: 1, "b c": 2}');
   });
+});
+
+describe('try and catch', () => {
+  test('the error says what happened, and where', () => {
+    const program = `
+      try {
+        print("before")
+        print(1 / 0)
+        print("never")
+      } catch e { print(e) }
+      print("after")`;
+    expect(lines(program)).toEqual([
+      'before',
+      '{message: "division by zero", line: 4, value: nil}',
+      'after',
+    ]);
+  });
+
+  test('fail can carry any value, and an error can be passed on', () => {
+    const program = `
+      fn check(age) {
+        if age < 0 { fail({code: "age", got: age}) }
+        return age
+      }
+      try {
+        try { check(-1) } catch e {
+          print(e.value.code, e.value.got, e.line)
+          fail(e)
+        }
+      } catch e { print(e.message, "/", e.value.line) }`;
+    expect(lines(program)).toEqual(['age -1 3', '{code: "age", got: -1} / 3']);
+  });
+
+  test('errors deep inside other functions and the standard library are caught', () => {
+    const program = `
+      fn deep(n) { if n == 0 { return nil + 1 }
+        return deep(n - 1) }
+      try { deep(20) } catch e { print(e.message) }
+      try { map([1, "a"], fn(x) => x * 2) } catch e { print(e.message) }
+      try { map(5, str) } catch e { print(e.message, e.line) }
+      fn endless() { return endless() }
+      try { endless() } catch e { print(e.message) }`;
+    expect(lines(program)).toEqual([
+      'cannot add nil and a number',
+      'cannot multiply a string and a number',
+      'cannot loop over a number (in map) 6',
+      'more than 100 calls inside each other',
+    ]);
+  });
+
+  test('leaving the block early forgets it', () => {
+    const program = `
+      fn f() { try { return "returned" } catch { return "caught" } }
+      print(f())
+      for i in 0..3 {
+        try {
+          if i == 0 { continue }
+          if i == 2 { break }
+          print("round", i)
+        } catch { print("never") }
+      }
+      try {
+        f()
+        fail("outer")
+      } catch e { print(e.message) }`;
+    expect(lines(program)).toEqual(['returned', 'round 1', 'outer']);
+  });
+
+  test('an error in the catch block goes to the next one', () => {
+    const program = 'try { try { fail("a") } catch { fail("b") } } catch e { print(e.message) }';
+    expect(lines(program)).toEqual(['b']);
+    expect(runVm('try { fail("a") } catch { fail("b") }').error).toBe('1:27 b');
+  });
+
+  test('closures made in the block keep their variables', () => {
+    const program = `
+      let saved = nil
+      fn f() {
+        let a = 1
+        try {
+          let b = 10
+          saved = fn() { b += 1
+            return a + b }
+          a = 2
+          fail("stop")
+        } catch { a = 3 }
+        return a
+      }
+      print(f(), saved(), saved())`;
+    expect(lines(program)).toEqual(['3 14 15']);
+  });
+});
+
+test('input gives one line after the other, then nil', () => {
+  const program = 'let name = input("Name: ")\nprint(name, input(), input())';
+  expect(runVm(program, { input: ['An', ''] }).output).toBe('Name: An  nil\n');
 });
 
 describe('functions', () => {

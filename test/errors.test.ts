@@ -16,13 +16,49 @@ describe('syntax errors', () => {
     ['1 + 2 = 3', '1:1 this cannot be assigned to'],
     ['let x = 12abc', "1:9 '12abc' is not a valid number or name"],
     ['let x = a && b', "1:11 '&&' is not an operator here"],
-    ['let x = 5 # 3', "1:11 unexpected character '#'"],
+    ['let x = 5 @ 3', "1:11 unexpected character '@'"],
+    ['let x = 1e999', '1:9 this number is too large'],
     ['"\\q"', "1:2 unknown escape '\\q'"],
     ['"a ${1 2}"', "1:8 expected '}' but found the number 2"],
     ['fn f( { }', "1:7 expected a parameter name but found '{'"],
     ['var x = 1', "1:1 'var' is not a keyword here"],
+    ['}', "1:1 this '}' has no matching '{'"],
+    ['try { }', "1:8 expected 'catch' but found the end of the program"],
+    ['try { } catch (e) { }', "1:15 expected '{' but found '('"],
+    ['let x = if true { 1 }', "1:22 expected 'else' but found the end of the program"],
+    ['let x = if true { 1; 2 } else { 3 }', "1:20 expected '}' but found ';'"],
   ])('%s', (program, expected) => {
-    expect(compileErrors(program)[0]).toBe(expected);
+    expect(compileErrors(program)).toEqual([expected]);
+  });
+
+  // People who know other languages, or paste from a word processor, will write these.
+  test.each([
+    ['let x = a && b', "1:11 '&&' is not an operator here"],
+    ['if a === 1 { print(a) }', "1:6 '===' is not an operator here"],
+    ['let a = 1\na++\nprint(a)', "2:2 '++' is not an operator here"],
+    ['let y = x > 3 ? 1 : 2', "1:15 '?' is not an operator here"],
+    ['for i in 1...5 { }', "1:11 '...' is not an operator here"],
+    ['fn f(a) -> a', "1:9 '->' is not an operator here"],
+    ["print('hello')", '1:7 strings need straight double quotes'],
+    ['print(“xin chào”)', '1:7 strings need straight double quotes'],
+    ['# note\nprint(1)', "1:1 '#' does not start a comment here"],
+    ['/* a\nb */\nprint(1)', "1:1 '/*' does not start a comment here"],
+    ['for (let i = 0; i < 3; i++) {\n print(i)\n}', "1:5 expected a variable name but found '('"],
+    ['print "hello"', '1:7 expected a new line before a string'],
+    ['throw "x"', "1:1 'throw' is not a keyword here"],
+  ])('%s is reported once', (program, expected) => {
+    expect(compileErrors(program)).toEqual([expected]);
+  });
+
+  // The position has to be where the mistake is, not where the parser noticed it.
+  test.each([
+    ['print("abc\nprint(1)\nprint(2)', '1:7 this string is never closed'],
+    ['fn f(x) {\n  print("a ${x")\n}\nprint("b")', "2:12 this '${' is never closed"],
+    ['fn f(x) {\n  print("a ${g("x)}")\n}\nprint("b")', "2:12 this '${' is never closed"],
+    ['fn f() {\n  if true {\n    print(1)\n}\nprint(2)', "2:11 this '{' is never closed"],
+    ['fn f() {\n  print(1)\nprint(2)', "1:8 this '{' is never closed"],
+  ])('%s points at the missing end', (program, expected) => {
+    expect(compileErrors(program)).toEqual([expected]);
   });
 
   test('all of them are reported at once', () => {
@@ -46,6 +82,21 @@ describe('syntax errors', () => {
   });
 });
 
+describe('values that are never used', () => {
+  test.each([
+    ['let a = 1\na == 2\nprint(a)', '2:1 this value is never used'],
+    ['let a = 5\nlet b = a\n  - 2\nprint(b)', '3:3 this value is never used'],
+    ['fn f() { }\nf\nprint(1)', '2:1 this value is never used'],
+    ['fn f() { "text" }', '1:10 this value is never used'],
+  ])('%s', (program, expected) => {
+    expect(compileErrors(program)).toEqual([expected]);
+  });
+
+  test('the last line of a program may be one: it is the result', () => {
+    expect(compileErrors('let a = 1\na == 2')).toEqual([]);
+  });
+});
+
 describe('name errors', () => {
   test.each([
     ['print(cuont)', "1:7 'cuont' is not defined"],
@@ -55,9 +106,12 @@ describe('name errors', () => {
     ['return 1', "1:1 'return' outside a function"],
     ['break', "1:1 'break' outside a loop"],
     ['while true { let f = fn() { break } }', "1:29 'break' outside a loop"],
-    ['print = 1', "1:1 'print' is a built-in function and cannot be changed"],
+    ['print = 1', "1:1 'print' is built in and cannot be changed"],
+    ['map = 1', "1:1 'map' is built in and cannot be changed"],
     ['{ let a = 1 }\nprint(a)', "2:7 'a' is not defined"],
     ['fn f() { let a = a }', "1:18 'a' is not defined"],
+    ['{ let f = fn(n) => f(n - 1) }', "1:20 'f' does not exist yet at this point"],
+    ['try { } catch e { }\nprint(e)', "2:7 'e' is not defined"],
   ])('%s', (program, expected) => {
     expect(compileErrors(program)).toEqual([expected]);
   });
@@ -75,7 +129,7 @@ describe('runtime errors', () => {
     ['[1][0.5]', '1:1 an array index must be a whole number, not 0.5'],
     ['{a: 1}.b', '1:1 the map has no key "b"'],
     ['nil.x', '1:1 cannot look up "x" in nil'],
-    ['{[[1]]: 1}', '1:1 an array cannot be a map key'],
+    ['let m = {[[1]]: 1}', '1:9 an array cannot be a map key'],
     ['"abc"[0] = "x"', '1:1 strings cannot be changed in place'],
     ['5()', '1:1 cannot call a number'],
     ['fn f(a) { }\nf()', '2:1 f takes 1 argument, but got 0'],
@@ -89,11 +143,17 @@ describe('runtime errors', () => {
     ['fail("stop")', '1:1 stop'],
     ['sort([1, "a"])', '1:1 cannot sort a number with a string'],
     ['pop([])', '1:1 cannot pop from an empty array'],
+    ['sqrt(-1)', '1:1 -1 has no square root'],
+    ['pow(0, -1)', '1:1 division by zero'],
+    ['pow(-8, 0.5)', '1:1 -8 has no power 0.5'],
+    ['log(0)', '1:1 0 has no logarithm'],
+    ['repeat("a", -1)', '1:1 cannot repeat something -1 times'],
+    ['range(1, 5, 0)', '1:1 the step of a range cannot be 0'],
+    ['char(-1)', '1:1 there is no character with the code -1'],
+    ['random(0)', '1:1 random needs a limit of at least 1'],
+    ['let x = if 1 { 2 } else { 3 }', '1:12 expected true or false, but got a number'],
   ])('%s', (program, expected) => {
-    // A bare map literal cannot start a statement, so every program gets a harmless prefix.
-    const text = program.startsWith('{') ? `(${program})` : program;
-    const shifted = program.startsWith('{') ? expected.replace(/^1:1/, '1:2') : expected;
-    expect(runtimeError(text)).toBe(shifted);
+    expect(runtimeError(program)).toBe(expected);
   });
 
   test('output before the error is kept', () => {
@@ -123,7 +183,10 @@ describe('runtime errors', () => {
     );
     expect(runtimeError('range(1e9)')).toMatch(/more than 1048576 items/);
     const replace = 'let s = "x"\nwhile true { s = replace(s, "x", "xx") }';
-    expect(runtimeError(replace)).toMatch(/too long/);
+    expect(runtimeError(replace)).toMatch(/string is longer/);
+    expect(runtimeError('repeat("ab", 1e12)')).toMatch(/string is longer/);
+    expect(runtimeError('repeat([1, 2], 1e12)')).toMatch(/more than 1048576 items/);
+    expect(runtimeError('pad_left("a", 1e12)')).toMatch(/string is longer/);
   });
 });
 
@@ -156,4 +219,19 @@ test('typing mistakes get a suggestion', () => {
   expect(hint('let count = 1\nprint(cuont)')).toBe("did you mean 'count'?");
   expect(hint('let x = null')).toBe("did you mean 'nil'?");
   expect(hint('let zebra = 1\nqqqqq')).toBe('declare it first with: let qqqqq = ...');
+});
+
+test('hints say what to write instead', () => {
+  const hint = (text: string) => {
+    try {
+      new VM().load(text);
+    } catch (error) {
+      return (error as CompileError).diagnostics[0]!.hint;
+    }
+  };
+  expect(hint('let a = 1\na == 2\nprint(a)')).toBe("to change a variable, use '='");
+  expect(hint('print "hello"')).toBe('to call a function, use parentheses: print(...)');
+  expect(hint('let a = [1]\nprint(a[0:1])')).toBe('to take a part, use slice(list, from, to)');
+  expect(hint('let x = .5')).toBe('write a digit before the dot: 0.5');
+  expect(hint('import math')).toBe('a program is a single file: there are no modules');
 });

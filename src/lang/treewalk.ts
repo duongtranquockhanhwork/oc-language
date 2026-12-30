@@ -19,9 +19,9 @@ import {
 } from './operators.ts';
 import { parse } from './parser.ts';
 import { PRELUDE } from './prelude.ts';
-import { seededRandom } from './random.ts';
-import { type Diagnostic, runtimeError, type Span } from './source.ts';
-import { describeValue, Fault, type OcMap, type Value } from './values.ts';
+import { Random } from './random.ts';
+import { type Diagnostic, runtimeError, Source, type Span } from './source.ts';
+import { describeValue, errorValue, Fault, type OcMap, type Value } from './values.ts';
 
 type Globals = Map<string, Value | undefined>;
 
@@ -41,13 +41,20 @@ export interface TreeWalkResult {
   error: Diagnostic | null;
 }
 
+export interface TreeWalkOptions {
+  seed?: number;
+  maxCallDepth?: number;
+  /** The lines that `input` returns, one after the other. */
+  input?: string[];
+}
+
 /**
  * Runs a program by walking its syntax tree. This is the simplest correct way to run the language,
  * and much slower than the VM. It exists to check the VM: tests run the same programs on both.
  * It takes a program that already compiled, so it does not report undefined names itself.
  */
-export function runTree(text: string, options: { seed?: number; maxCallDepth?: number } = {}) {
-  return new TreeWalker(options.seed ?? 0, options.maxCallDepth ?? 200).run(text);
+export function runTree(text: string, options: TreeWalkOptions = {}): TreeWalkResult {
+  return new TreeWalker(text, options).run();
 }
 
 const NOWHERE: Span = { start: 0, end: 0 };
@@ -58,26 +65,35 @@ class TreeWalker {
   private readonly user: Globals = new Map();
   private readonly builtins = new Map<string, Value>(BUILTINS.map((b) => [b.name, b]));
   private readonly calls: Call[] = [];
+  private readonly source: Source;
   private readonly maxCallDepth: number;
   private readonly context: NativeContext;
 
-  constructor(seed: number, maxCallDepth: number) {
+  constructor(text: string, { seed = 0, maxCallDepth = 200, input = [] }: TreeWalkOptions) {
+    this.source = new Source(text);
     this.maxCallDepth = maxCallDepth;
+    const lines = [...input];
+    const random = new Random(seed);
     this.context = {
       write: (text) => {
         this.output += text;
       },
+      readLine: (prompt) => {
+        this.output += prompt;
+        return lines.shift() ?? null;
+      },
       clock: () => performance.now() / 1000,
-      random: seededRandom(seed),
+      random: () => random.next(),
       charge: () => {},
     };
   }
 
-  run(text: string): TreeWalkResult {
+  run(): TreeWalkResult {
     this.program(parse(PRELUDE).program, this.prelude, 'standard library');
     this.calls.length = 0;
     try {
-      const result = this.program(parse(text).program, this.user, 'main program');
+      const { program } = parse(this.source.text);
+      const result = this.program(program, this.user, 'main program');
       return { output: this.output, result, error: null };
     } catch (error) {
       if (!(error instanceof Fault)) throw error;
@@ -152,6 +168,8 @@ class TreeWalker {
         return undefined;
       case 'for':
         return this.forLoop(stmt, scope);
+      case 'try':
+        return this.tryBlock(stmt, scope);
       case 'break':
       case 'continue':
         return stmt.kind;
@@ -183,6 +201,22 @@ class TreeWalker {
       if (typeof completion === 'object') return completion;
     }
     return undefined;
+  }
+
+  private tryBlock(stmt: Extract<Stmt, { kind: 'try' }>, scope: Scope | null): Completion {
+    const { body, binding, handler } = stmt;
+    const depth = this.calls.length;
+    try {
+      return this.block(body, scope);
+    } catch (error) {
+      if (!(error instanceof Fault)) throw error;
+      const { message, span } = runtimeError(error, this.calls);
+      this.calls.length = depth;
+      if (!binding) return this.block(handler, scope);
+      const { line } = this.source.position(span.start);
+      const value = errorValue(message, line, error.value);
+      return this.block(handler, { name: binding.name, value, parent: scope });
+    }
   }
 
   private assign(stmt: Extract<Stmt, { kind: 'assign' }>, scope: Scope | null): void {
@@ -267,6 +301,11 @@ class TreeWalker {
         if (left === (expr.op === 'or')) return left;
         return this.condition(expr.right, scope);
       }
+      case 'choice':
+        return this.evaluate(
+          this.condition(expr.condition, scope) ? expr.then : expr.otherwise,
+          scope,
+        );
       case 'call': {
         const callee = this.evaluate(expr.callee, scope);
         const args = expr.args.map((arg) => this.evaluate(arg, scope));

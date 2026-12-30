@@ -4,6 +4,8 @@
  * is stopped like any other.
  */
 export const PRELUDE = `
+let pi = 3.141592653589793
+
 fn map(items, f) {
   let result = []
   for item in items { push(result, f(item)) }

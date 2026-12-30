@@ -1,4 +1,4 @@
-import { seededRandom } from '../src/lang/random.ts';
+import { Random } from '../src/lang/random.ts';
 
 type Type = 'num' | 'bool' | 'str' | 'list' | 'map';
 const TYPES: Type[] = ['num', 'num', 'num', 'bool', 'str', 'list', 'map'];
@@ -24,7 +24,7 @@ export function generateProgram(seed: number): string {
 }
 
 class Generator {
-  private readonly random: () => number;
+  private readonly random: Random;
   private readonly out: string[] = [];
   private indent = 0;
   /** Innermost scope last. */
@@ -35,7 +35,7 @@ class Generator {
   private budget = 60;
 
   constructor(seed: number) {
-    this.random = seededRandom(seed);
+    this.random = new Random(seed);
   }
 
   program(): string {
@@ -58,9 +58,10 @@ class Generator {
     if (roll < 72) return this.forStatement();
     if (roll < 77) return this.whileStatement();
     if (roll < 87) return this.functionDeclaration();
-    if (roll < 91) return this.closures();
-    if (roll < 94) return this.block('{', [], () => this.statements(1 + this.int(3)));
-    if (this.loopDepth > 0 && roll < 97) return this.line(this.pick(['break', 'continue']));
+    if (roll < 90) return this.closures();
+    if (roll < 92) return this.block('{', [], () => this.statements(1 + this.int(3)));
+    if (roll < 95) return this.tryStatement();
+    if (this.loopDepth > 0 && roll < 98) return this.line(this.pick(['break', 'continue']));
     if (this.returnType) return this.line(`return ${this.expr(this.returnType)}`);
     return this.line(`print(${this.expr('num')})`);
   }
@@ -103,6 +104,22 @@ class Generator {
       this.out[this.out.length - 1] += ' else {';
       this.block('', [], () => this.statements(1 + this.int(3)));
     }
+  }
+
+  /** Errors, `break`, `continue` and `return` can all leave the block early, closures and all. */
+  private tryStatement(): void {
+    this.block('try {', [], () => {
+      this.statements(1 + this.int(3));
+      if (this.chance(0.3)) this.line(`fail(${this.expr(this.type(), 1)})`);
+      if (this.chance(0.3)) this.line(`print(${this.expr('num', 1)} + ${this.expr('str', 1)})`);
+      this.statements(this.int(3));
+    });
+    this.out[this.out.length - 1] += this.chance(0.8) ? ' catch e {' : ' catch {';
+    const named = this.out.at(-1)!.endsWith('e {');
+    this.block('', [], () => {
+      if (named) this.line('print(e.message, e.line, e.value)');
+      this.statements(this.int(3));
+    });
   }
 
   private forStatement(): void {
@@ -217,6 +234,7 @@ class Generator {
     if (call) return call;
     if (depth <= 0 || this.chance(0.3)) return this.leaf(type);
     const sub = (t: Type) => this.expr(t, depth - 1);
+    if (this.chance(0.06)) return `if ${sub('bool')} { ${sub(type)} } else { ${sub(type)} }`;
     switch (type) {
       case 'num':
         return this.pick([
@@ -305,11 +323,11 @@ class Generator {
   }
 
   private int(limit: number): number {
-    return Math.floor(this.random() * limit);
+    return Math.floor(this.random.next() * limit);
   }
 
   private chance(probability: number): boolean {
-    return this.random() < probability;
+    return this.random.next() < probability;
   }
 
   private pick<T>(items: readonly T[]): T {

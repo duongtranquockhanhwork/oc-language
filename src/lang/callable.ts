@@ -5,6 +5,8 @@ import type { Value } from './values.ts';
 /** What a built-in function may use besides its arguments. */
 export interface NativeContext {
   write(text: string): void;
+  /** Shows the prompt and returns what was typed, or nil when there is nothing more to read. */
+  readLine(prompt: string): string | null;
   /** Seconds since some fixed moment. */
   clock(): number;
   /** A number from 0 up to, not including, 1. */

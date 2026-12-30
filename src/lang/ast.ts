@@ -13,6 +13,8 @@ export type Expr =
   | { kind: 'unary'; op: '-' | 'not'; operand: Expr; span: Span }
   | { kind: 'binary'; op: BinaryOperator; left: Expr; right: Expr; span: Span }
   | { kind: 'logical'; op: 'and' | 'or'; left: Expr; right: Expr; span: Span }
+  /** `if a { b } else { c }` where a value is expected. */
+  | { kind: 'choice'; condition: Expr; then: Expr; otherwise: Expr; span: Span }
   | { kind: 'call'; callee: Expr; args: Expr[]; span: Span }
   | IndexExpr;
 
@@ -57,6 +59,7 @@ export type Stmt =
   | { kind: 'if'; condition: Expr; then: Block; otherwise: Stmt | null; span: Span }
   | { kind: 'while'; condition: Expr; body: Block; span: Span }
   | { kind: 'for'; bindings: Binding[]; iterable: Iterable; body: Block; header: Span; span: Span }
+  | { kind: 'try'; body: Block; binding: Binding | null; handler: Block; span: Span }
   | { kind: 'break' | 'continue'; span: Span }
   | { kind: 'return'; value: Expr | null; span: Span };
 

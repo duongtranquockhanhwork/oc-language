@@ -3,34 +3,34 @@ import type { Value } from './values.ts';
 
 /**
  * The instruction set of the virtual machine. An instruction is one 32-bit word, followed by one
- * word per operand. "a b -> c" shows what it takes from the top of the stack and what it leaves.
+ * word per operand. What each one does is in `INSTRUCTIONS`, in the same order.
  */
 export const enum Op {
-  Const, //        -> constants[k]
-  Nil, //          -> nil
-  True, //         -> true
-  False, //        -> false
-  Pop, //          a ->
-  CloseUpvalue, // a ->            and moves a into the closures that captured it
-  Dup2, //         a b -> a b a b
+  Const,
+  Nil,
+  True,
+  False,
+  Pop,
+  CloseUpvalue,
+  Dup2,
 
-  GetLocal, //     -> value        slot counts from the function's first argument
-  SetLocal, //     value ->
-  GetGlobal, //    -> value
-  SetGlobal, //    value ->
-  DefineGlobal, // value ->        unlike SetGlobal, allowed before the variable has a value
-  GetUpvalue, //   -> value
-  SetUpvalue, //   value ->
-  GetBuiltin, //   -> function
+  GetLocal,
+  SetLocal,
+  GetGlobal,
+  SetGlobal,
+  DefineGlobal,
+  GetUpvalue,
+  SetUpvalue,
+  GetBuiltin,
 
-  Add, //          a b -> a + b
+  Add,
   Subtract,
   Multiply,
   Divide,
   Modulo,
-  Negate, //       a -> -a
-  Not, //          a -> not a
-  Equal, //        a b -> a == b
+  Negate,
+  Not,
+  Equal,
   NotEqual,
   Less,
   LessEqual,
@@ -38,75 +38,106 @@ export const enum Op {
   GreaterEqual,
 
   Jump,
-  JumpIfFalse, //  a ->
-  AndJump, //      false -> false  and jumps; true -> (nothing) and goes on
-  OrJump, //       true -> true    and jumps; false -> (nothing) and goes on
-  CheckBool, //    a -> a          or an error if a is not a bool
+  JumpIfFalse,
+  AndJump,
+  OrJump,
+  CheckBool,
 
-  Array, //        a b c -> [a, b, c]
-  Map, //          k1 v1 k2 v2 -> {k1: v1, k2: v2}
-  GetIndex, //     target index -> target[index]
-  SetIndex, //     target index value ->
-  Interpolate, //  a b c -> text
+  Array,
+  Map,
+  GetIndex,
+  SetIndex,
+  Interpolate,
 
-  Closure, //      -> function
-  Call, //         f a b -> result
-  Return, //       a ->            and continues in the caller with a on its stack
+  Closure,
+  Call,
+  Return,
 
-  Loop, //         value -> cursor
-  LoopRange, //    from to -> cursor
-  Next, //         cursor -> cursor item, or cursor key item; jumps when there is nothing left
+  Loop,
+  LoopRange,
+  Next,
+
+  Try,
+  EndTry,
 }
 
 export type OperandKind =
   'constant' | 'slot' | 'global' | 'upvalue' | 'builtin' | 'target' | 'count' | 'fn';
 
-/** Mnemonic and operands of every instruction, in the order of `Op`. */
-export const INSTRUCTIONS: readonly { name: string; operands: readonly OperandKind[] }[] = [
-  { name: 'CONST', operands: ['constant'] },
-  { name: 'NIL', operands: [] },
-  { name: 'TRUE', operands: [] },
-  { name: 'FALSE', operands: [] },
-  { name: 'POP', operands: [] },
-  { name: 'CLOSE_UPVALUE', operands: [] },
-  { name: 'DUP2', operands: [] },
-  { name: 'GET_LOCAL', operands: ['slot'] },
-  { name: 'SET_LOCAL', operands: ['slot'] },
-  { name: 'GET_GLOBAL', operands: ['global'] },
-  { name: 'SET_GLOBAL', operands: ['global'] },
-  { name: 'DEFINE_GLOBAL', operands: ['global'] },
-  { name: 'GET_UPVALUE', operands: ['upvalue'] },
-  { name: 'SET_UPVALUE', operands: ['upvalue'] },
-  { name: 'GET_BUILTIN', operands: ['builtin'] },
-  { name: 'ADD', operands: [] },
-  { name: 'SUBTRACT', operands: [] },
-  { name: 'MULTIPLY', operands: [] },
-  { name: 'DIVIDE', operands: [] },
-  { name: 'MODULO', operands: [] },
-  { name: 'NEGATE', operands: [] },
-  { name: 'NOT', operands: [] },
-  { name: 'EQUAL', operands: [] },
-  { name: 'NOT_EQUAL', operands: [] },
-  { name: 'LESS', operands: [] },
-  { name: 'LESS_EQUAL', operands: [] },
-  { name: 'GREATER', operands: [] },
-  { name: 'GREATER_EQUAL', operands: [] },
-  { name: 'JUMP', operands: ['target'] },
-  { name: 'JUMP_IF_FALSE', operands: ['target'] },
-  { name: 'AND_JUMP', operands: ['target'] },
-  { name: 'OR_JUMP', operands: ['target'] },
-  { name: 'CHECK_BOOL', operands: [] },
-  { name: 'ARRAY', operands: ['count'] },
-  { name: 'MAP', operands: ['count'] },
-  { name: 'GET_INDEX', operands: [] },
-  { name: 'SET_INDEX', operands: [] },
-  { name: 'INTERPOLATE', operands: ['count'] },
-  { name: 'CLOSURE', operands: ['fn'] },
-  { name: 'CALL', operands: ['count'] },
-  { name: 'RETURN', operands: [] },
-  { name: 'LOOP', operands: [] },
-  { name: 'LOOP_RANGE', operands: [] },
-  { name: 'NEXT', operands: ['target', 'count'] },
+export interface InstructionInfo {
+  name: string;
+  operands: readonly OperandKind[];
+  /** What it takes from the top of the stack, and what it leaves there: "a b -> c". */
+  effect: string;
+  about: string;
+}
+
+const info = (
+  name: string,
+  operands: readonly OperandKind[],
+  effect: string,
+  about: string,
+): InstructionInfo => ({ name, operands, effect, about });
+
+export const INSTRUCTIONS: readonly InstructionInfo[] = [
+  info('CONST', ['constant'], '-> value', 'Puts a constant of this function on the stack.'),
+  info('NIL', [], '-> nil', 'Puts nil on the stack.'),
+  info('TRUE', [], '-> true', 'Puts true on the stack.'),
+  info('FALSE', [], '-> false', 'Puts false on the stack.'),
+  info('POP', [], 'a ->', 'Throws the top value away.'),
+  info('CLOSE_UPVALUE', [], 'a ->', 'Moves a variable into the closures that captured it.'),
+  info('DUP2', [], 'a b -> a b a b', 'Repeats the top two values, for list[i] += 1.'),
+
+  info('GET_LOCAL', ['slot'], '-> value', 'Reads a variable of the current call.'),
+  info('SET_LOCAL', ['slot'], 'value ->', 'Changes a variable of the current call.'),
+  info('GET_GLOBAL', ['global'], '-> value', 'Reads a global variable.'),
+  info('SET_GLOBAL', ['global'], 'value ->', 'Changes a global variable.'),
+  info('DEFINE_GLOBAL', ['global'], 'value ->', 'Gives a global variable its first value.'),
+  info('GET_UPVALUE', ['upvalue'], '-> value', 'Reads a captured variable.'),
+  info('SET_UPVALUE', ['upvalue'], 'value ->', 'Changes a captured variable.'),
+  info('GET_BUILTIN', ['builtin'], '-> function', 'Puts a built-in function on the stack.'),
+
+  info('ADD', [], 'a b -> a + b', 'Adds numbers, or joins two strings or two arrays.'),
+  info('SUBTRACT', [], 'a b -> a - b', 'Subtracts.'),
+  info('MULTIPLY', [], 'a b -> a * b', 'Multiplies.'),
+  info('DIVIDE', [], 'a b -> a / b', 'Divides.'),
+  info('MODULO', [], 'a b -> a % b', 'Gives the rest of a division, with the sign of b.'),
+  info('NEGATE', [], 'a -> -a', 'Changes the sign.'),
+  info('NOT', [], 'a -> not a', 'Turns true into false and false into true.'),
+  info('EQUAL', [], 'a b -> a == b', 'Asks whether two values are the same.'),
+  info('NOT_EQUAL', [], 'a b -> a != b', 'Asks whether two values differ.'),
+  info('LESS', [], 'a b -> a < b', 'Compares two numbers or two strings.'),
+  info('LESS_EQUAL', [], 'a b -> a <= b', 'Compares two numbers or two strings.'),
+  info('GREATER', [], 'a b -> a > b', 'Compares two numbers or two strings.'),
+  info('GREATER_EQUAL', [], 'a b -> a >= b', 'Compares two numbers or two strings.'),
+
+  info('JUMP', ['target'], '->', 'Goes on somewhere else.'),
+  info('JUMP_IF_FALSE', ['target'], 'a ->', 'Goes on somewhere else if a is false.'),
+  info('AND_JUMP', ['target'], 'a -> a, or nothing', 'If a is false, keeps it and skips the rest.'),
+  info('OR_JUMP', ['target'], 'a -> a, or nothing', 'If a is true, keeps it and skips the rest.'),
+  info('CHECK_BOOL', [], 'a -> a', 'Fails unless a is true or false.'),
+
+  info('ARRAY', ['count'], 'a b c -> [a, b, c]', 'Makes an array.'),
+  info('MAP', ['count'], 'k1 v1 k2 v2 -> {k1: v1, k2: v2}', 'Makes a map.'),
+  info('GET_INDEX', [], 'target index -> target[index]', 'Reads one item.'),
+  info('SET_INDEX', [], 'target index value ->', 'Changes one item.'),
+  info('INTERPOLATE', ['count'], 'a b c -> text', 'Joins the pieces of a string.'),
+
+  info('CLOSURE', ['fn'], '-> function', 'Makes a function, and captures the variables it uses.'),
+  info('CALL', ['count'], 'f a b -> result', 'Calls a function with its arguments.'),
+  info('RETURN', [], 'a ->', 'Ends the current call. The caller finds a on its stack.'),
+
+  info('LOOP', [], 'value -> position', 'Starts a loop over a value.'),
+  info('LOOP_RANGE', [], 'from to -> position', 'Starts a loop over a range.'),
+  info(
+    'NEXT',
+    ['target', 'count'],
+    'position -> position item',
+    'Puts the next item on the stack, or leaves the loop.',
+  ),
+
+  info('TRY', ['target'], '->', 'From here on, an error goes on at the catch block.'),
+  info('END_TRY', [], '->', 'The try block ended without an error.'),
 ];
 
 /** Where a local variable lives, and for which instructions. Only the debugger reads this. */

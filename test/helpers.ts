@@ -1,7 +1,7 @@
 import { CompileError, Source } from '../src/lang/source.ts';
 import { runTree } from '../src/lang/treewalk.ts';
 import { inspectValue } from '../src/lang/values.ts';
-import { VM, type VmOptions } from '../src/lang/vm.ts';
+import { VM } from '../src/lang/vm.ts';
 
 export const MAX_CALL_DEPTH = 100;
 
@@ -14,12 +14,24 @@ export interface Outcome {
   trace: string[];
 }
 
-export function runVm(text: string, options: VmOptions = {}): Outcome & { steps: number } {
+export interface Options {
+  seed?: number;
+  /** The lines that `input` returns. */
+  input?: string[];
+}
+
+export function runVm(text: string, options: Options = {}): Outcome & { steps: number } {
+  const { seed = 0, input = [] } = options;
+  const lines = [...input];
   let output = '';
-  const write = (chunk: string) => {
-    output += chunk;
-  };
-  const vm = new VM({ write, seed: 0, maxCallDepth: MAX_CALL_DEPTH, ...options });
+  const vm = new VM({
+    seed,
+    maxCallDepth: MAX_CALL_DEPTH,
+    write: (chunk) => {
+      output += chunk;
+    },
+    readLine: () => lines.shift() ?? null,
+  });
   vm.load(text);
   while (vm.run(1_000_000) === 'ready') {
     if (vm.steps > 5_000_000) throw new Error('the program does not end');
@@ -34,8 +46,8 @@ export function runVm(text: string, options: VmOptions = {}): Outcome & { steps:
   };
 }
 
-export function runTreeWalker(text: string): Outcome {
-  const { output, result, error } = runTree(text, { maxCallDepth: MAX_CALL_DEPTH });
+export function runTreeWalker(text: string, options: Options = {}): Outcome {
+  const { output, result, error } = runTree(text, { ...options, maxCallDepth: MAX_CALL_DEPTH });
   return {
     output,
     result: inspectValue(result),
